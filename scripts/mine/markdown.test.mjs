@@ -42,7 +42,7 @@ before(async () => {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${server.address().port}/`;
-  profile = mkdtempSync(join(tmpdir(), "cubit-md-"));
+  profile = mkdtempSync(join(tmpdir(), "ardia-md-"));
   browser = spawn(shell, ["--mute-audio", "--remote-debugging-port=0", `--user-data-dir=${profile}`]);
   const url = await new Promise((resolve) => browser.stderr.on("data", (d) => {
     const found = String(d).match(/ws:\/\/\S+/);
@@ -150,7 +150,7 @@ test("zip mode lists data, inline SVG and web images once each", async () => {
   assert.equal(zipped.images.length, 2);
   assert.ok(zipped.images[0].startsWith("data:image/svg+xml"));
   assert.ok(zipped.images[1].startsWith("data:image/png;base64,"));
-  has(zipped.markdown, "![dot](cubit-img:0)", "![inline](cubit-img:1)");
+  has(zipped.markdown, "![dot](ardia-img:0)", "![inline](ardia-img:1)");
   lacks((await clipped()).markdown, "data:image");
 });
 

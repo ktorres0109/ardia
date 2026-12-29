@@ -179,9 +179,8 @@ impl AppCoordinator {
             self.refuse_page_notification(&wire);
             return;
         };
-        let reply = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .settings(&origin);
+        let store = state.webkit_store(&listed.profile_id);
+        let reply = self.site_rules(Services::new(engine.as_ref(), &dir), &store, &origin);
         let me = self.weak();
         self.spawn(async move {
             let settings = reply.await.unwrap_or(Value::Null);

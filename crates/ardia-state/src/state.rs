@@ -4,7 +4,7 @@ use crate::closed::{ClearedTabs, ClosedEntry, ClosedLists, ParkedPins};
 use crate::downloads::DownloadList;
 use crate::groups::{self, Groups, TabGroup};
 use crate::history::History;
-use crate::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
+use crate::ids::{ContainerId, GroupId, ProfileId, SplitId, TabId, WindowId};
 use crate::json::Fields;
 use crate::model::{EffectiveLayout, Millis, PageKind, SidebarSide, TabLayout, TabPin};
 use crate::omnibox::engines::{SearchEngine, all_engines, engine_by_id, extension_engine_id};
@@ -12,7 +12,7 @@ use crate::omnibox::suggest::SuggestionIndex;
 use crate::omnibox::typed_redirects::{TypedRedirect, TypedRedirects};
 use crate::persistence::migrations::WRITTEN_SESSION_VERSION;
 use crate::persistence::session::SessionData;
-use crate::profiles::Profile;
+use crate::profiles::{Profile, ProfileDataToDelete};
 use crate::settings::{AddressBar, Appearance, OnLaunch, Settings, SettingsMeta};
 use crate::shortcuts::{Platform, ShortcutMap, default_sources};
 use crate::splits::{MAX_SPLIT_PANES, SplitView};
@@ -28,7 +28,7 @@ pub type HistoryMap = IndexMap<String, Arc<History>>;
 pub type BookmarkMap = IndexMap<String, Arc<BookmarkTree>>;
 pub type ProfileMap = IndexMap<ProfileId, Arc<Profile>>;
 pub type WindowMap = IndexMap<WindowId, Arc<BrowserWindow>>;
-pub type TabMap = IndexMap<TabId, Arc<Tab>>;
+pub use crate::tab_map::TabMap;
 pub type SplitMap = IndexMap<SplitId, Arc<SplitView>>;
 
 type SplitLookup = OnceLock<(Arc<SplitMap>, HashMap<String, SplitId>)>;
@@ -36,7 +36,6 @@ type GroupLookup = OnceLock<(Arc<Groups>, HashMap<String, GroupId>)>;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FastLookups {
-    pub(crate) independent_tab_families: bool,
     splits: Arc<SplitLookup>,
     groups: Arc<GroupLookup>,
 }
@@ -54,6 +53,7 @@ impl FastLookups {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Persisted {
     pub orphaned_profile_data: Vec<String>,
+    pub data_to_delete: Vec<ProfileDataToDelete>,
     pub parked_pins: IndexMap<ProfileId, ParkedPins>,
     pub pin_choices: Fields,
     pub pin_sync: Fields,
@@ -81,6 +81,7 @@ pub struct BrowserState {
     pub history: Arc<HistoryMap>,
     pub bookmarks: Arc<BookmarkMap>,
     pub typed_redirects: Arc<TypedRedirects>,
+    pub boosts: Arc<crate::boosts::Boosts>,
     pub air_traffic: Arc<AirTrafficConfig>,
     pub cleared: Arc<IndexMap<WindowId, ClearedTabs>>,
     pub private_site_mutes: Arc<IndexMap<WindowId, IndexMap<String, bool>>>,
@@ -105,31 +106,7 @@ fn to_json<T: serde::Serialize>(value: &T) -> Value {
 }
 
 pub fn changed_tab_ids(now: &TabMap, was: &TabMap) -> Vec<TabId> {
-    if now.len() == was.len() {
-        let mut changed = Vec::new();
-        let aligned = now
-            .iter()
-            .zip(was.iter())
-            .all(|((id, tab), (was_id, before))| {
-                if id != was_id {
-                    return false;
-                }
-                if !Arc::ptr_eq(tab, before) {
-                    changed.push(id.clone());
-                }
-                true
-            });
-        if aligned {
-            return changed;
-        }
-    }
-    let mut changed: Vec<TabId> = now
-        .iter()
-        .filter(|(id, tab)| was.get(*id).is_none_or(|before| !Arc::ptr_eq(tab, before)))
-        .map(|(id, _)| id.clone())
-        .collect();
-    changed.extend(was.keys().filter(|id| !now.contains_key(*id)).cloned());
-    changed
+    now.changed_ids(was)
 }
 
 pub fn section_rank(tab: &Tab, pinned_members: &HashSet<TabId>) -> u8 {
@@ -151,6 +128,7 @@ fn sort_sections(ids: &mut [TabId], tabs: &TabMap, pinned: &HashSet<TabId>) {
     ids.sort_by_key(|id| tabs.get(id).map_or(2, |t| section_rank(t, pinned)));
 }
 
+mod relisted;
 mod restore_order;
 use restore_order::restore_order;
 
@@ -194,6 +172,46 @@ fn sanitized_splits(splits: IndexMap<SplitId, SplitView>, tabs: &TabMap) -> (Spl
     (out, discarded)
 }
 
+fn preferred_main<T>(candidates: impl Iterator<Item = (T, bool)>) -> Option<T> {
+    let mut first = None;
+    for (id, matches) in candidates {
+        if matches {
+            return Some(id);
+        }
+        if first.is_none() {
+            first = Some(id);
+        }
+    }
+    first
+}
+
+#[cfg(any(kani, test))]
+fn check_adoption(order: [u8; 3]) {
+    let candidates = order
+        .iter()
+        .enumerate()
+        .filter_map(|(id, &kind)| (kind != 0).then_some((id, kind == 2)));
+    let expected = order
+        .iter()
+        .position(|&kind| kind == 2)
+        .or_else(|| order.iter().position(|&kind| kind == 1));
+    assert_eq!(preferred_main(candidates), expected);
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(5)]
+fn adoption_order() {
+    check_adoption(kani::any::<[u8; 3]>().map(|kind| kind % 3));
+}
+
+#[test]
+fn adoption_prefers_the_first_matching_main_before_falling_back() {
+    for path in 0..27 {
+        check_adoption([path % 3, path / 3 % 3, path / 9]);
+    }
+}
+
 impl BrowserState {
     pub fn tab_diff_snapshot(&self) -> Self {
         static EMPTY: std::sync::LazyLock<BrowserState> =
@@ -211,11 +229,11 @@ impl BrowserState {
     }
 
     pub fn same_apart_from_library(&self, other: &BrowserState) -> bool {
-        self.same_apart_from(other, false)
+        self.same_apart_from(other, false, false)
     }
 
     pub fn same_apart_from_library_and_tabs(&self, other: &BrowserState) -> bool {
-        self.same_apart_from(other, true)
+        self.same_apart_from(other, true, false)
     }
 
     pub fn tabs_differ_only_in_page_details(&self, other: &BrowserState) -> bool {
@@ -227,7 +245,7 @@ impl BrowserState {
             })
     }
 
-    fn same_apart_from(&self, other: &BrowserState, tabs_may_differ: bool) -> bool {
+    pub(crate) fn same_apart_from(&self, other: &Self, any_tabs: bool, any_windows: bool) -> bool {
         let BrowserState {
             profiles,
             profile_order,
@@ -244,6 +262,7 @@ impl BrowserState {
             downloads: _,
             history: _,
             bookmarks,
+            boosts,
             typed_redirects: _,
             air_traffic: _,
             cleared,
@@ -256,10 +275,10 @@ impl BrowserState {
         } = self;
         Arc::ptr_eq(profiles, &other.profiles)
             && Arc::ptr_eq(profile_order, &other.profile_order)
-            && Arc::ptr_eq(windows, &other.windows)
+            && (any_windows || Arc::ptr_eq(windows, &other.windows))
             && Arc::ptr_eq(window_order, &other.window_order)
             && Arc::ptr_eq(focus_order, &other.focus_order)
-            && (tabs_may_differ || Arc::ptr_eq(tabs, &other.tabs))
+            && (any_tabs || Arc::ptr_eq(tabs, &other.tabs))
             && Arc::ptr_eq(groups, &other.groups)
             && Arc::ptr_eq(splits, &other.splits)
             && Arc::ptr_eq(closed, &other.closed)
@@ -267,6 +286,7 @@ impl BrowserState {
             && Arc::ptr_eq(settings_meta, &other.settings_meta)
             && *last_profile_id == other.last_profile_id
             && Arc::ptr_eq(bookmarks, &other.bookmarks)
+            && Arc::ptr_eq(boosts, &other.boosts)
             && Arc::ptr_eq(cleared, &other.cleared)
             && Arc::ptr_eq(private_site_mutes, &other.private_site_mutes)
             && Arc::ptr_eq(persisted, &other.persisted)
@@ -278,8 +298,8 @@ impl BrowserState {
         Self::hydrate(data, now).0
     }
 
-    pub fn hydrate(data: SessionData, now: Millis) -> (BrowserState, usize) {
-        let mut discarded = 0;
+    pub fn hydrate(mut data: SessionData, now: Millis) -> (BrowserState, usize) {
+        let mut discarded = relisted::relist(&mut data, now);
         let mut profiles: ProfileMap = data
             .profiles
             .into_iter()
@@ -290,17 +310,18 @@ impl BrowserState {
             profiles.insert(p.id.clone(), Arc::new(p));
         }
         let profile_ok = |p: &ProfileId| profiles.contains_key(p);
-        let mut tabs: TabMap = TabMap::default();
-        for (id, mut tab) in data.tabs {
-            if !data.windows.contains_key(&tab.window_id) || !profile_ok(&tab.profile_id) {
-                discarded += 1;
-                continue;
-            }
-            if tab.pinned_url.is_none() && tab.pin.is_some() {
-                tab.pinned_url = Some(tab.url.clone()).filter(|u| !u.is_empty());
-            }
-            tabs.insert(id, Arc::new(tab));
-        }
+        let mut tabs: TabMap = data
+            .tabs
+            .into_iter()
+            .filter_map(|(id, mut tab)| {
+                if !data.windows.contains_key(&tab.window_id) || !profile_ok(&tab.profile_id) {
+                    discarded += 1;
+                    return None;
+                }
+                tab.settle_pin_address();
+                Some((id, Arc::new(tab)))
+            })
+            .collect();
         let groups_in: Groups = data
             .groups
             .into_iter()
@@ -426,10 +447,12 @@ impl BrowserState {
         discarded += unknown;
         let persisted = Persisted {
             orphaned_profile_data: data.orphaned_profile_data,
+            data_to_delete: data.data_to_delete,
             parked_pins: data
                 .parked_pins
                 .into_iter()
                 .filter(|(p, _)| keep_profile(p.as_str()))
+                .map(|(profile, parked)| (profile, parked.with_pin_homes()))
                 .collect(),
             pin_choices: data
                 .pin_choices
@@ -523,6 +546,10 @@ impl BrowserState {
 
     pub fn hidden_empty_card(&self, tab: &Tab) -> bool {
         self.new_tab_opens_bar() && self.is_empty_card_tab(tab)
+    }
+
+    pub(crate) fn is_untouched_new_tab(&self, tab: &Tab) -> bool {
+        tab.live.new_tab_home.is_some() || self.is_empty_card_tab(tab)
     }
 
     pub fn view_tabs(&self, window: &str, profile: Option<&ProfileId>) -> Vec<&Arc<Tab>> {
@@ -695,7 +722,7 @@ impl BrowserState {
         tab.is_unloaded() || self.hidden_empty_card(tab)
     }
 
-    fn closing_closes_window(&self, tab: &TabId) -> bool {
+    pub fn closing_closes_window(&self, tab: &TabId) -> bool {
         let Some(listed) = self.tab(tab.as_str()) else {
             return false;
         };
@@ -822,14 +849,9 @@ impl BrowserState {
         if self.last_tab_keeps_window {
             return self.closing_closes_window(tab);
         }
-        let empty_card = self.is_empty_card_tab(listed);
-        if !empty_card && self.pinned_items_remain_without(tab) {
-            return self.closing_closes_window(tab);
-        }
-        if !self.new_tab_opens_bar() || empty_card {
-            return false;
-        }
-        self.closing_closes_window(tab)
+        !self.is_untouched_new_tab(listed)
+            && (self.new_tab_opens_bar() || self.pinned_items_remain_without(tab))
+            && self.closing_closes_window(tab)
     }
 
     // mine: Cmd+W on the only New Tab must not take the window with it.
@@ -969,6 +991,60 @@ impl BrowserState {
         )
     }
 
+    /// mine: like engine_profile, but a space that shares an engine profile through its own container stays apart.
+    pub fn webkit_store(&self, profile: &ProfileId) -> String {
+        if profile.is_incognito() {
+            return format!(
+                "{}@{}",
+                profile.as_str().split('@').next().unwrap_or(""),
+                self.webkit_store(&profile.incognito_original())
+            );
+        }
+        self.profiles
+            .get(profile)
+            .map_or_else(|| self.engine_profile(profile), |p| p.webkit_store())
+    }
+
+    /// mine: whether spaces share one engine profile, so what the engine keeps per profile is kept per space by the app.
+    pub fn spaces_share_engine(&self) -> bool {
+        self.profiles.values().any(|p| p.own_container.is_some())
+    }
+
+    /// mine: the container Chromium opens this tab in: the tab's, or the one its space always lives in.
+    pub fn engine_container(&self, tab: &Tab) -> Option<ContainerId> {
+        tab.container_id.clone().or_else(|| {
+            self.profiles
+                .get(&tab.profile_id)
+                .and_then(|p| p.own_container.clone())
+        })
+    }
+
+    /// mine: every container that belongs to a store's spaces, when some space lives in a container of its own. None
+    /// otherwise: then the engine profile is one space's, and clearing all of it is right.
+    pub fn containers_of_store(&self, store: &str) -> Option<Vec<ContainerId>> {
+        if store.contains('@') || self.profiles.values().all(|p| p.own_container.is_none()) {
+            return None;
+        }
+        let spaces = self.profiles.values().filter(|p| p.webkit_store() == store);
+        Some(
+            spaces
+                .flat_map(|p| p.own_container.iter().chain(p.containers.iter().map(|c| &c.id)))
+                .fold(Vec::new(), |mut all, id| {
+                    if !all.contains(id) {
+                        all.push(id.clone());
+                    }
+                    all
+                }),
+        )
+    }
+
+    pub fn own_container_of_store(&self, store: &str) -> Option<ContainerId> {
+        self.profiles
+            .values()
+            .filter_map(|p| p.own_container.clone())
+            .find(|own| own.as_str() == store)
+    }
+
     pub fn last_active_profile(&self) -> ProfileId {
         if let Some(main) = self
             .focus_order
@@ -1018,24 +1094,11 @@ impl BrowserState {
     }
 
     pub fn main_window_for(&self, profile: Option<&ProfileId>) -> Option<&WindowId> {
-        let order: Vec<&WindowId> = self
-            .focus_order
-            .iter()
-            .chain(self.window_order.iter())
-            .filter(|id| {
-                self.windows
-                    .get(*id)
-                    .is_some_and(|w| w.kind == WindowKind::Main)
-            })
-            .collect();
-        profile
-            .and_then(|p| {
-                order
-                    .iter()
-                    .find(|id| &self.windows[**id].profile_id == p)
-                    .copied()
-            })
-            .or_else(|| order.first().copied())
+        let order = self.focus_order.iter().chain(self.window_order.iter());
+        preferred_main(order.filter_map(|id| {
+            let w = self.windows.get(id)?;
+            (w.kind == WindowKind::Main).then_some((id, profile.is_none_or(|p| p == &w.profile_id)))
+        }))
     }
 
     pub fn app_dark(&self, system_dark: bool) -> bool {
@@ -1117,11 +1180,11 @@ impl BrowserState {
     }
 
     pub fn history_of(&self, profile: &ProfileId) -> Option<&Arc<History>> {
-        self.history.get(&self.engine_profile(profile))
+        self.history.get(&self.webkit_store(profile))
     }
 
     pub fn bookmarks_of(&self, profile: &ProfileId) -> Option<&Arc<BookmarkTree>> {
-        self.bookmarks.get(&self.engine_profile(profile))
+        self.bookmarks.get(&self.webkit_store(profile))
     }
 
     pub fn suggestion_history(&self, profile: &ProfileId) -> Option<&Arc<History>> {
@@ -1134,11 +1197,27 @@ impl BrowserState {
             .filter(|_| self.settings.show_bookmarks)
     }
 
+    pub fn boosts_key(&self, profile: &ProfileId) -> String {
+        let own = if profile.is_incognito() {
+            profile.incognito_original()
+        } else {
+            profile.clone()
+        };
+        self.profiles
+            .get(&own)
+            .and_then(|p| p.data_id.clone())
+            .unwrap_or_else(|| own.to_string())
+    }
+
+    pub fn boosts_of(&self, profile: &ProfileId) -> &[crate::boosts::Boost] {
+        self.boosts.of(&self.boosts_key(profile))
+    }
+
     pub fn suggestion_redirects(&self, profile: &ProfileId) -> &[TypedRedirect] {
         if !self.settings.command_bar_history || profile.is_incognito() {
             return &[];
         }
-        self.typed_redirects.of(&self.engine_profile(profile))
+        self.typed_redirects.of(&self.webkit_store(profile))
     }
 
     pub fn suggestion_index(&self, profile: &ProfileId) -> SuggestionIndex {
@@ -1296,6 +1375,7 @@ impl BrowserState {
                 .map(|s| Value::from(s.as_str()))
                 .collect(),
         );
+        out.extend(ProfileDataToDelete::entry(&self.persisted.data_to_delete));
         out.insert("settings".into(), self.settings.to_value());
         out.insert("settingsMeta".into(), to_json(&*self.settings_meta));
         out.insert(
@@ -1331,7 +1411,7 @@ impl BrowserState {
                     .filter(|t| {
                         saved.contains(&t.window_id) && public(&t.profile_id) && !t.live.peek
                     })
-                    .map(|t| to_json(&**t))
+                    .map(|t| to_json(&t.saved()))
                     .collect(),
             ),
         );

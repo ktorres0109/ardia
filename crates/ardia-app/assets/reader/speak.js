@@ -1,11 +1,11 @@
 // mine: the Listen player. The app makes Kokoro audio and hands it here; this plays it and highlights each word.
 (() => {
-  const KEY = Symbol.for("cubit.listen");
+  const KEY = Symbol.for("ardia.listen");
   if (window[KEY]) return window[KEY];
   const SPEEDS = [0.8, 1, 1.25, 1.5, 1.75, 2];
   const BLOCKS = "h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,td,dd,dt,pre";
   const SKIP = "nav,footer,aside,[aria-hidden=true],script,style,noscript,button,select,textarea,sup";
-  const MARKS = "::highlight(cubit-line){background-color:rgba(110,168,255,.26)}::highlight(cubit-word){background-color:#ffd54a;color:#111}";
+  const MARKS = "::highlight(ardia-line){background-color:rgba(110,168,255,.26)}::highlight(ardia-word){background-color:#ffd54a;color:#111}";
   const LONGEST = 280;
 
   const wordsIn = (block, within) => {
@@ -91,14 +91,13 @@
 
   const listen = {
     open: false,
-    toggle(reader) {
-      if (this.open) {
-        this.close();
-        return { open: false };
-      }
+    toggle(reader, again) {
+      const was = this.open;
+      if (was) this.close();
+      if (was && !again) return { open: false };
       const { chunks, from } = collect(reader);
       if (!chunks.length) return { open: false, empty: true };
-      Object.assign(this, { open: true, chunks, at: from, speed: this.speed || 1, buffers: new Map(), asked: new Set(), source: null, paused: false, save: false });
+      Object.assign(this, { open: true, chunks, at: from, speed: this.speed || 1, buffers: new Map(), asked: new Set(), source: null, paused: false, save: false, run: (this.run || 0) + 1 });
       this.context = new AudioContext();
       this.context.resume();
       this.sheet = new CSSStyleSheet();
@@ -106,7 +105,7 @@
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, this.sheet];
       this.draw();
       this.timer = setInterval(() => this.tick(), 50);
-      return { open: true, count: chunks.length };
+      return { open: true, count: chunks.length, run: this.run };
     },
     button(label, title, act) {
       const b = document.createElement("button");
@@ -147,8 +146,8 @@
       return index + ":" + this.speed;
     },
     // The app polls this for the next sentence to voice. No page timers: hidden tabs throttle them.
-    need() {
-      if (!this.open) return null;
+    need(run) {
+      if (!this.open || run !== this.run) return null;
       if (this.save) {
         this.save = false;
         return { save: this.chunks.map((c) => c.text), speed: this.speed };
@@ -160,15 +159,15 @@
       }
       return {};
     },
-    async deliver(index, speed, base64) {
-      if (!this.open) return false;
+    async deliver(run, index, speed, base64) {
+      if (!this.open || run !== this.run) return false;
       if (!base64) {
         this.place.textContent = "Voice failed";
         return true;
       }
       const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
       const buffer = await this.context.decodeAudioData(bytes.buffer);
-      if (!this.open) return false;
+      if (!this.open || run !== this.run) return false;
       this.buffers.set(index + ":" + speed, buffer);
       if (!this.source && index === this.at && speed === this.speed) this.play();
       return true;
@@ -209,8 +208,8 @@
       const chunk = this.chunks[this.at];
       this.place.textContent = this.at + 1 + " / " + this.chunks.length;
       const range = rangeOf(chunk.words[0], chunk.words[chunk.words.length - 1]);
-      CSS.highlights.set("cubit-line", new Highlight(range));
-      CSS.highlights.delete("cubit-word");
+      CSS.highlights.set("ardia-line", new Highlight(range));
+      CSS.highlights.delete("ardia-word");
       const box = range.getBoundingClientRect();
       if (box.top < 60 || box.bottom > innerHeight - 90) chunk.words[0].node.parentElement.scrollIntoView({ block: "center", behavior: "smooth" });
     },
@@ -223,7 +222,7 @@
     tick() {
       if (!this.source) return;
       const word = this.chunks[this.at].words[this.wordAt(this.context.currentTime - this.startedAt)];
-      if (word.node.isConnected) CSS.highlights.set("cubit-word", new Highlight(rangeOf(word, word)));
+      if (word.node.isConnected) CSS.highlights.set("ardia-word", new Highlight(rangeOf(word, word)));
     },
     pause() {
       this.paused = !this.paused;
@@ -250,8 +249,8 @@
       this.silence();
       clearInterval(this.timer);
       this.context.close();
-      CSS.highlights.delete("cubit-word");
-      CSS.highlights.delete("cubit-line");
+      CSS.highlights.delete("ardia-word");
+      CSS.highlights.delete("ardia-line");
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== this.sheet);
       this.host.remove();
     },

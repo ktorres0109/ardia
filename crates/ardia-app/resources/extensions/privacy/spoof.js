@@ -3,8 +3,8 @@
 // shortcut: workers still read the real navigator.hardwareConcurrency, and CSS device-width media queries see the
 // real screen; move this into the engine if that matters.
 (() => {
-  if (window.__cubitPrivacy) return;
-  Object.defineProperty(window, "__cubitPrivacy", { value: true });
+  if (window.__ardiaPrivacy) return;
+  Object.defineProperty(window, "__ardiaPrivacy", { value: true });
   const fakes = new WeakMap();
   const realToString = Function.prototype.toString;
   const toString = {
@@ -58,7 +58,7 @@
     const site = parts.slice(-2).join(".");
     const day = new Date().toISOString().slice(0, 10);
     let h = 2166136261;
-    for (const ch of site + "|" + day + "|cubit") { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+    for (const ch of site + "|" + day + "|ardia") { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
     return h >>> 0;
   })();
   const wrap = (owner, name, make) => {

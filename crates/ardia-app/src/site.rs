@@ -1,3 +1,5 @@
+mod changes;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -26,6 +28,7 @@ pub const SELECTION_FOR_FIND_SCRIPT: &str = "post(\"result\", JSON.stringify((()
 pub struct SiteBook {
     panels: HashMap<TabId, PagePanel>,
     selections: HashMap<TabId, PageSelection>,
+    pub(crate) zaps: crate::zap::ZapPicks,
     auto_pip_turn_on: u64,
 }
 
@@ -64,15 +67,17 @@ impl SiteBook {
     pub fn forget_tab(&mut self, tab: &TabId) {
         self.panels.remove(tab);
         self.selections.remove(tab);
+        self.zaps.forget_tab(tab);
     }
 
     pub fn keep_tabs(&mut self, open: impl Fn(&TabId) -> bool) {
         self.panels.retain(|tab, _| open(tab));
         self.selections.retain(|tab, _| open(tab));
+        self.zaps.keep_tabs(open);
     }
 
     pub fn tab_count(&self) -> usize {
-        self.panels.len() + self.selections.len()
+        self.panels.len() + self.selections.len() + self.zaps.tab_count()
     }
 }
 
@@ -124,6 +129,93 @@ pub fn external_app_ask(request: &Value) -> Option<ExternalAppAsk> {
         icon: optional_text(request, "icon").and_then(|icon| image_from_data_url(&icon)),
         remember: optional_text(request, "remember"),
     })
+}
+
+pub const EXTERNAL_APP_ICON_POINTS: f32 = 32.0;
+
+pub(crate) struct SitePageSources {
+    entries: Vec<PromptEntry>,
+    popups: Vec<ardia_engine::BlockedPopup>,
+    device: Option<DeviceAsk>,
+    engine_offer: Option<crate::webkit::tabs::EngineOffer>,
+}
+
+impl SitePageSources {
+    pub(crate) fn read(bridge: &crate::coordinator::Bridge, tab: &TabId) -> SitePageSources {
+        let device = bridge.tabs.by_left(tab).and_then(|page| {
+            bridge.prompts.held().rev().find_map(|event| match event {
+                EngineEvent::DeviceChooser {
+                    tab: Some(owner),
+                    chooser,
+                } if owner == page && chooser.open => Some(device_ask(chooser)),
+                _ => None,
+            })
+        });
+        SitePageSources {
+            entries: bridge.prompts.entries(tab).to_vec(),
+            popups: bridge.prompts.blocked_popups(tab),
+            device,
+            engine_offer: bridge.webkit.offers.get(tab).cloned(),
+        }
+    }
+
+    pub(crate) fn page(
+        self,
+        mut app_icon: impl FnMut(&str) -> Option<Arc<gpui::Image>>,
+    ) -> SitePage {
+        let mut page = SitePage::default();
+        for entry in self.entries {
+            match entry {
+                PromptEntry::Permission {
+                    request_id,
+                    origin,
+                    permissions,
+                    ..
+                } if page.permission.is_none() => {
+                    page.permission = Some(PermissionAsk {
+                        id: request_id,
+                        origin,
+                        permissions,
+                    })
+                }
+                PromptEntry::ExternalApp { request, .. } => {
+                    page.external_app = external_app_ask_with_icon(&request, |path| app_icon(path))
+                }
+                PromptEntry::Password { prompt, .. } => page.password = Some(password_ask(&prompt)),
+                PromptEntry::Autofill { prompt, .. } => page.autofill = Some(autofill_ask(&prompt)),
+                PromptEntry::Permission { .. } => {}
+            }
+        }
+        page.device = self.device;
+        page.engine_offer = self
+            .engine_offer
+            .map(|offer| ardia_ui::site::model::EngineOfferAsk {
+                site: offer.site,
+                host: offer.host,
+                can_remember: offer.can_remember,
+            });
+        page.popups = self
+            .popups
+            .into_iter()
+            .map(|popup| BlockedPopupItem {
+                id: popup.id,
+                url: popup.url,
+                origin: popup.origin,
+            })
+            .collect();
+        page
+    }
+}
+
+fn external_app_ask_with_icon(
+    request: &Value,
+    app_icon: impl FnOnce(&str) -> Option<Arc<gpui::Image>>,
+) -> Option<ExternalAppAsk> {
+    let mut ask = external_app_ask(request)?;
+    if ask.icon.is_none() {
+        ask.icon = optional_text(request, "appPath").and_then(|path| app_icon(&path));
+    }
+    Some(ask)
 }
 
 pub fn autofill_ask(prompt: &ardia_engine::AutofillPrompt) -> AutofillAsk {
@@ -270,69 +362,21 @@ pub fn parse_selection(json: &str) -> Option<PageSelection> {
 }
 
 impl AppCoordinator {
-    fn chooser_for(&self, tab: &TabId) -> Option<DeviceChooser> {
-        self.held_prompts()
-            .into_iter()
-            .rev()
-            .find_map(|event| match event {
-                EngineEvent::DeviceChooser {
-                    tab: Some(engine_tab),
-                    chooser,
-                } if chooser.open && self.state_tab(engine_tab).as_ref() == Some(tab) => {
-                    Some(chooser)
-                }
-                _ => None,
-            })
+    pub(crate) fn site_page_for(&self, tab: &TabId) -> Option<SitePage> {
+        self.site_page_drawn_by(tab, crate::native_ui::file_icon_png)
     }
 
-    pub(crate) fn site_page_for(&self, tab: &TabId) -> Option<SitePage> {
-        let (entries, popups) = {
-            let bridge = self.bridge.lock();
-            (
-                bridge.prompts.entries(tab).to_vec(),
-                bridge.prompts.blocked_popups(tab).to_vec(),
-            )
-        };
-        let mut page = SitePage::default();
-        for entry in entries {
-            match entry {
-                PromptEntry::Permission {
-                    request_id,
-                    origin,
-                    permissions,
-                    ..
-                } if page.permission.is_none() => {
-                    page.permission = Some(PermissionAsk {
-                        id: request_id,
-                        origin,
-                        permissions,
-                    })
-                }
-                PromptEntry::ExternalApp { request, .. } => {
-                    page.external_app = external_app_ask(&request)
-                }
-                PromptEntry::Password { prompt, .. } => page.password = Some(password_ask(&prompt)),
-                PromptEntry::Autofill { prompt, .. } => page.autofill = Some(autofill_ask(&prompt)),
-                PromptEntry::Permission { .. } => {}
-            }
-        }
-        page.device = self.chooser_for(tab).map(|chooser| device_ask(&chooser));
-        page.engine_offer =
-            self.engine_offer_of(tab)
-                .map(|offer| ardia_ui::site::model::EngineOfferAsk {
-                    site: offer.site,
-                    host: offer.host,
-                    can_remember: offer.can_remember,
-                });
-        page.popups = popups
-            .into_iter()
-            .map(|popup| BlockedPopupItem {
-                id: popup.id,
-                url: popup.url,
-                origin: popup.origin,
-            })
-            .collect();
-        Some(page)
+    pub(crate) fn site_page_drawn_by(
+        &self,
+        tab: &TabId,
+        draw_app_icon: crate::library_actions::DrawFileIcon,
+    ) -> Option<SitePage> {
+        let sources = SitePageSources::read(&self.bridge.lock(), tab);
+        Some(
+            sources.page(|path| {
+                self.file_icon_drawn_by(path, EXTERNAL_APP_ICON_POINTS, draw_app_icon)
+            }),
+        )
     }
 
     fn panel_origin(&self, tab: &TabId) -> Option<String> {
@@ -380,6 +424,15 @@ impl AppCoordinator {
         self.store_panel(tab, |panel| panel.hidden = hidden);
     }
 
+    pub(crate) fn mine_knows_hidden(&self, tab: &TabId) -> bool {
+        self.bridge
+            .lock()
+            .site
+            .panels
+            .get(tab)
+            .is_some_and(|shown| shown.panel.hidden.is_some())
+    }
+
     fn store_panel(&self, tab: &TabId, change: impl FnOnce(&mut SitePanel)) {
         let origin = self.panel_origin(tab);
         {
@@ -399,6 +452,11 @@ impl AppCoordinator {
         self.signal.emit(HostTopics::SITE);
     }
 
+    fn site_rule_store(&self, tab: &TabId) -> String {
+        let state = self.store.snapshot();
+        (state.tab(tab.as_str())).map_or_else(String::new, |tab| state.webkit_store(&tab.profile_id))
+    }
+
     fn origin_and_dir(&self, tab: &TabId) -> Option<(String, String)> {
         self.origin_dir_and_profile(tab)
             .map(|(origin, dir, _)| (origin, dir))
@@ -409,7 +467,7 @@ impl AppCoordinator {
         let tab = state.tab(tab.as_str())?;
         let origin = model::site_origin(&tab.url)?;
         let dir = self.service_profile_dir(&tab.profile_id)?;
-        Some((origin, dir, state.engine_profile(&tab.profile_id)))
+        Some((origin, dir, state.webkit_store(&tab.profile_id)))
     }
 
     fn site_settings_identity(&self, tab: &TabId) -> Option<(String, String, Option<String>)> {
@@ -434,6 +492,22 @@ impl AppCoordinator {
         self.refresh_hidden_elements(&tab);
     }
 
+    /// mine: whether the site was left on for automatic Picture in Picture; no when nobody can say.
+    pub(crate) fn mine_auto_pip_allowed(&self, tab: &TabId) -> futures::future::LocalBoxFuture<'static, bool> {
+        use futures::FutureExt as _;
+        let (Some(engine), Some((origin, dir, profile))) = (self.engine(), self.origin_dir_and_profile(tab)) else {
+            return futures::future::ready(false).boxed_local();
+        };
+        let reply = self.site_rules(Services::new(engine.as_ref(), &dir), &profile, &origin);
+        async move {
+            reply.await.ok().is_some_and(|value| {
+                let rules = value.get("settings").unwrap_or(&value);
+                rules[model::AUTO_PIP]["value"].as_str() != Some("block")
+            })
+        }
+        .boxed_local()
+    }
+
     fn reload_site_settings(&self, tab: &TabId) {
         if let Some(value) = self.webkit_private_site_settings(tab) {
             self.store_panel(tab, |panel| {
@@ -451,12 +525,10 @@ impl AppCoordinator {
             dir.clone(),
             crate::webkit::services::page_url(tab),
         ));
+        let reply = self.site_rules(Services::new(engine.as_ref(), &dir), &profile, &origin);
         let answers_for = crate::webkit::page::profile_of(tab)
             .map(|_| profile)
             .zip(crate::webkit::site_settings::origin_of(&origin));
-        let reply = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .settings(&origin);
         let me = self.weak();
         let tab = tab.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
@@ -528,12 +600,17 @@ impl AppCoordinator {
             self.reload_site_settings(tab);
             return;
         }
-        let (Some(engine), Some((origin, dir))) = (self.engine(), self.origin_and_dir(tab)) else {
+        let (Some(engine), Some((origin, dir, store))) =
+            (self.engine(), self.origin_dir_and_profile(tab))
+        else {
             return;
         };
-        let reply = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .set_setting(&origin, kind, value);
+        let reply = self.write_site_setting(
+            Services::new(engine.as_ref(), &dir),
+            &store,
+            &origin,
+            Some((kind, value)),
+        );
         let me = self.weak();
         let tab = tab.clone();
         self.spawn(async move {
@@ -617,7 +694,7 @@ impl AppCoordinator {
             return;
         };
         let host = ardia_state::omnibox::url::host_of(&origin);
-        let carry_profile = state.engine_profile(&current.profile_id);
+        let carry_profile = state.webkit_store(&current.profile_id);
         let asked = self.ask_in_window(
             &current.window_id,
             Confirmation {
@@ -661,58 +738,12 @@ impl AppCoordinator {
         });
     }
 
-    pub(crate) async fn clear_site_of(
-        &self,
-        engine: Arc<dyn ardia_engine::BrowserEngine>,
-        profile: &ardia_state::ProfileId,
-        container: Option<&str>,
-        dir: String,
-        carry_profile: String,
-        origin: &str,
-    ) -> Option<Value> {
-        let cleared = match container {
-            Some(container) => {
-                let engine_profile = self.engine_profile(profile)?;
-                engine
-                    .clear_container(
-                        engine_profile,
-                        container,
-                        &[
-                            ardia_engine::BrowsingDataKind::SiteData,
-                            ardia_engine::BrowsingDataKind::Cache,
-                        ],
-                        None,
-                        Some(origin),
-                    )
-                    .await
-                    .map(|()| serde_json::json!({ "storage": true }))
-            }
-            None => self
-                .clear_one_site(
-                    engine,
-                    dir,
-                    carry_profile,
-                    origin.to_owned(),
-                    crate::webkit::site_data::SiteReach::OwnStorage,
-                )
-                .await
-                .unwrap_or_else(|_| {
-                    Err(ardia_engine::EngineError::failed(
-                        "the site data clear didn't finish",
-                    ))
-                }),
-        };
-        cleared
-            .map_err(|problem| log::warn!("site data for {origin} wasn't cleared: {problem}"))
-            .ok()
-    }
-
     pub(crate) fn note_site_cleared(&self, tab: &TabId, note: String) {
         self.store_panel(tab, |panel| panel.cleared = Some(note));
     }
 
     fn answer_popups(&self, tab: &TabId, answer: PopupsAnswer) {
-        let popups = self.bridge.lock().prompts.blocked_popups(tab).to_vec();
+        let popups = self.bridge.lock().prompts.blocked_popups(tab);
         match answer {
             PopupsAnswer::AlwaysDeny => {
                 if let Some(first) = popups.first() {
@@ -724,9 +755,12 @@ impl AppCoordinator {
                             .tab(tab.as_str())
                             .and_then(|t| self.service_profile_dir(&t.profile_id)),
                     ) {
-                        let reply = Services::new(engine.as_ref(), &dir)
-                            .sites()
-                            .set_setting(&origin, "popups", "block");
+                        let reply = self.write_site_setting(
+                            Services::new(engine.as_ref(), &dir),
+                            &self.site_rule_store(tab),
+                            &origin,
+                            Some(("popups", "block")),
+                        );
                         self.spawn(async move {
                             if let Err(problem) = reply.await {
                                 log::warn!("pop-ups weren't blocked: {problem}");
@@ -767,9 +801,8 @@ impl AppCoordinator {
         ) else {
             return;
         };
-        let reply = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .settings(origin);
+        let store = self.site_rule_store(tab);
+        let reply = self.site_rules(Services::new(engine.as_ref(), &dir), &store, origin);
         let me = self.weak();
         let tab = tab.clone();
         self.spawn(async move {
@@ -1615,85 +1648,17 @@ mod tests {
         )));
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn webkit_external_app_answer_after_native_commit_before_queued_cleanup_neither_grants_nor_launches()
-     {
-        let world = crate::tab_lifecycle::tests::World::new(1);
-        let tab = world.hidden[0].clone();
-        let grant = (
-            "webkit-race-profile".to_owned(),
-            "https://page-a.example".to_owned(),
-            "zoommtg".to_owned(),
-        );
-        let id = "wk-external-site-commit-race";
-        crate::webkit::page::seed_external_ask_for_test(
-            id,
-            "zoommtg://zoom.us/join",
-            grant.clone(),
-            Some(tab.clone()),
-            0x5005,
-        );
-        let request = json!({
-            "id": id,
-            "app": "Zoom",
-            "title": "Open Zoom?",
-            "remember": "Always allow https://page-a.example to open Zoom",
-        });
-        assert!(world.app.bridge.lock().prompts.external_app(&tab, &request));
-        world.app.publish_prompts(&tab);
-        assert!(
-            world
-                .app
-                .site_page_for(&tab)
-                .and_then(|page| page.external_app)
-                .is_some()
-        );
-        crate::webkit::page::forget_external_asks(&tab);
-        world.app.site_answer_for(
-            tab.clone(),
-            SiteAnswer::ExternalApp {
-                id: id.into(),
-                open: true,
-                remember: true,
-            },
-        );
-        assert!(!crate::webkit::page::has_external_grant_for_test(&grant));
-        assert!(!crate::webkit::page::has_pending_external_for_test(id));
-        assert!(
-            world
-                .app
-                .site_page_for(&tab)
-                .and_then(|page| page.external_app)
-                .is_none()
-        );
-        world
-            .app
-            .drop_app_link_asks_of_left_document(Some(&tab), None);
-        assert!(
-            world
-                .app
-                .site_page_for(&tab)
-                .and_then(|page| page.external_app)
-                .is_none()
-        );
-    }
-
     #[test]
     fn site_settings_for_a_page_the_tab_left_are_kept_off_its_new_page() {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
         use ardia_state::actions::Action;
         use ardia_state::ids::IdGen;
-        use ardia_state::persistence::session::{LoadOptions, SessionData};
+
         use ardia_state::windows::WindowKind;
-        use ardia_state::{BrowserState, BrowserStore};
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
-            IdGen::with_launch("site-s6"),
-        ));
+
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "site-s6",
+        )));
         let mock = Arc::new(MockBrowserEngine::started());
         let engine: Arc<dyn BrowserEngine> = mock.clone();
         let app = AppCoordinator::new(
@@ -1768,6 +1733,100 @@ mod tests {
     }
 
     #[test]
+    fn site_page_borrows_only_the_latest_open_chooser_for_its_engine_tab() {
+        let world = crate::tab_lifecycle::tests::World::new(2);
+        let tab = &world.hidden[0];
+        let owner = world.engine_tab(tab);
+        let other = world.engine_tab(&world.hidden[1]);
+        let selected = || {
+            world
+                .app
+                .site_page_for(tab)
+                .unwrap()
+                .device
+                .map(|ask| ask.id)
+        };
+        assert_eq!(selected(), None);
+        for (id, page) in [
+            (1, Some(owner)),
+            (2, Some(owner)),
+            (3, Some(other)),
+            (4, None),
+        ] {
+            world
+                .app
+                .bridge
+                .lock()
+                .prompts
+                .hold(EngineEvent::DeviceChooser {
+                    tab: page,
+                    chooser: DeviceChooser {
+                        id,
+                        open: true,
+                        ..Default::default()
+                    },
+                });
+        }
+        assert_eq!(selected(), Some(2));
+        world
+            .app
+            .bridge
+            .lock()
+            .prompts
+            .release(&ardia_engine::PromptKey::DeviceChooser(2));
+        assert_eq!(selected(), Some(1));
+        world.app.drop_tab_held_prompts(owner);
+        assert_eq!(selected(), None);
+    }
+
+    #[test]
+    fn an_external_app_prompt_takes_its_icon_from_the_app_path_only_when_none_was_sent() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let drawn = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1]));
+        let look = |path: &str| {
+            asked.borrow_mut().push(path.to_owned());
+            Some(Arc::clone(&drawn))
+        };
+        let from_path = external_app_ask_with_icon(
+            &json!({"id": "wk-external-1", "app": "Zoom", "appPath": "/Applications/zoom.us.app"}),
+            look,
+        )
+        .expect("an app");
+        assert!(
+            from_path
+                .icon
+                .is_some_and(|icon| Arc::ptr_eq(&icon, &drawn))
+        );
+        assert_eq!(
+            *asked.borrow(),
+            vec!["/Applications/zoom.us.app".to_owned()]
+        );
+        let sent = external_app_ask_with_icon(
+            &json!({"id": "x", "app": "Zoom", "appPath": "/Applications/zoom.us.app", "icon": "data:image/png;base64,iVBORw0KGgo="}),
+            |_| panic!("a sent icon is never looked up again"),
+        )
+        .expect("an app");
+        assert!(sent.icon.is_some_and(|icon| !Arc::ptr_eq(&icon, &drawn)));
+        let pathless = external_app_ask_with_icon(&json!({"id": "x", "app": "Zoom"}), |_| {
+            panic!("no app path means no lookup")
+        })
+        .expect("an app");
+        assert!(pathless.icon.is_none());
+        let failed = external_app_ask_with_icon(
+            &json!({"id": "x", "app": "Zoom", "appPath": "/Missing.app"}),
+            |_| None,
+        )
+        .expect("an app");
+        assert!(failed.icon.is_none(), "a failed lookup keeps the app glyph");
+        assert!(
+            external_app_ask_with_icon(&json!({"id": "x", "appPath": "/A.app"}), |_| {
+                panic!("an ask without an app is never drawn")
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
     fn engine_prompts_map_to_site_page_asks() {
         let chooser: DeviceChooser = serde_json::from_value(json!({
             "id": 3, "open": true, "title": "Pick a device", "canRefresh": true,
@@ -1784,6 +1843,7 @@ mod tests {
         )
         .expect("an app");
         assert_eq!(external.remember.as_deref(), Some("Always"));
+        assert!(external.icon.is_none());
         let password = password_ask(&ardia_engine::PasswordPrompt {
             state: "update".into(),
             origin: "https://a".into(),

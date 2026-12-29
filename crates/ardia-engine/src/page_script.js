@@ -58,12 +58,13 @@
         return apply(fn, this, arguments);
       } catch (e) {}
     };
+  const scheduleLater = setTimeout;
   const later = (fn, ms) => {
     let queued = false;
     return () => {
       if (queued) return;
       queued = true;
-      setTimeout(() => {
+      scheduleLater(() => {
         queued = false;
         guard(fn)();
       }, ms);
@@ -129,6 +130,10 @@
     const activationProto = activation && Object.getPrototypeOf(activation);
     const activationState = activationProto && Object.getOwnPropertyDescriptor(activationProto, "isActive");
     const isActive = activationState && activationState.get;
+    const stickyState = activationProto && Object.getOwnPropertyDescriptor(activationProto, "hasBeenActive");
+    const hasBeenActive = stickyState && stickyState.get;
+    const neverActivated = () =>
+      !!activation && !!isActive && !apply(isActive, activation, []) && !(hasBeenActive && apply(hasBeenActive, activation, []));
     const policy = document.featurePolicy;
     const allowsFeature = policy && policy.allowsFeature;
     installZoomLevels();
@@ -164,8 +169,8 @@
       }
       if (controller !== undefined) installZoomLevels();
       if (controller !== undefined && !isController(controller)) return badController();
-      if (activation && isActive && !apply(isActive, activation, []))
-        return Promise.reject(new DOMException("getDisplayMedia() requires transient activation (user gesture).", "InvalidStateError"));
+      if (neverActivated())
+        return Promise.reject(new DOMException("getDisplayMedia() requires a user gesture.", "InvalidStateError"));
       if (controller !== undefined && usedControllers.has(controller))
         return Promise.reject(new DOMException("A CaptureController object may only be used with a single getDisplayMedia() invocation.", "InvalidStateError"));
       if (controller !== undefined) usedControllers.add(controller);
@@ -675,7 +680,95 @@
     lastNowPlaying = null;
     reportNowPlaying();
   };
-  handlers.media = ({ action: asked, seconds }) => {
+  let captionWatch;
+  const watchPictureInPictureCaptions = (session) => {
+    if (typeof session !== "string" || !session) return;
+    captionWatch?.stop();
+    let video, observer, player, previous;
+    const tracks = new Set();
+    const events = ["addtrack", "removetrack", "change"];
+    const detach = () => {
+      if (!video) return;
+      video.removeEventListener("leavepictureinpicture", detach);
+      for (const event of events) video.textTracks.removeEventListener(event, sync);
+      for (const track of tracks) track.removeEventListener("cuechange", update);
+      tracks.clear();
+      observer?.disconnect();
+      video = observer = player = null;
+      if (captionWatch === watch && previous) send("pipCaptions", { session, text: "" });
+      previous = "";
+    };
+    const stop = () => {
+      document.removeEventListener("enterpictureinpicture", attach, true);
+      window.removeEventListener("pagehide", stop, true);
+      captionWatch = null;
+      detach();
+    };
+    const watch = { session, stop };
+    const update = guard(() => {
+      if (captionWatch !== watch || !video) return;
+      if (pictureInPictureMedia(document) !== video) return attach();
+      let text = "";
+      const append = (line, separator = "\n") => {
+        line = line?.trim();
+        if (line) text = (text ? text + separator : "") + line.slice(0, 1024);
+      };
+      for (const track of tracks) {
+        for (const cue of track.activeCues || []) {
+          append(cue.getCueAsHTML?.().textContent ?? cue.text);
+          if (text.length >= 1024) break;
+        }
+        if (text.length >= 1024) break;
+      }
+      if (!text && player && !player.querySelector('.ytp-subtitles-button[aria-pressed="false"]')) {
+        for (const line of player.querySelectorAll("#ytp-caption-window-container .caption-visual-line")) {
+          append(line.textContent, " ");
+          if (text.length >= 1024) break;
+        }
+      }
+      text = text.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, "");
+      if (text === previous) return;
+      previous = text;
+      send("pipCaptions", { session, text });
+    });
+    const sync = guard(() => {
+      for (const track of tracks) track.removeEventListener("cuechange", update);
+      tracks.clear();
+      for (const track of video.textTracks) {
+        if (track.mode !== "showing" || !["captions", "subtitles"].includes(track.kind)) continue;
+        tracks.add(track);
+        track.addEventListener("cuechange", update);
+      }
+      update();
+    });
+    const attach = guard(() => {
+      const target = pictureInPictureMedia(document);
+      if (target === video) return;
+      detach();
+      if (target?.tagName !== "VIDEO") return;
+      video = target;
+      video.addEventListener("leavepictureinpicture", detach);
+      for (const event of events) video.textTracks.addEventListener(event, sync);
+      if (/(^|\.)youtube(-nocookie)?\.com$/i.test(location.hostname)) {
+        player = video.closest("#movie_player, #shorts-player, .html5-video-player");
+        if (player) {
+          observer = new nativeMutationObserver(update);
+          observer.observe(player, { subtree: true, childList: true, characterData: true, attributeFilter: ["aria-pressed"] });
+        }
+      }
+      sync();
+    });
+    captionWatch = watch;
+    window.addEventListener("pagehide", stop, true);
+    document.addEventListener("enterpictureinpicture", attach, true);
+    attach();
+  };
+  handlers.media = ({ action: asked, seconds, session: captionSession }) => {
+    if (asked === "watchPictureInPictureCaptions") return watchPictureInPictureCaptions(captionSession);
+    if (asked === "stopPictureInPictureCaptions") {
+      if (captionWatch?.session === captionSession) captionWatch?.stop();
+      return;
+    }
     if (asked === "report") return refreshNowPlaying();
     const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]));
     if (!target) return;
@@ -740,7 +833,7 @@
 
   const fieldProviderKit = (env) => {
     const { document, send, guard, later, onReady, revealed, addListener, apply, FrameMutationObserver, setTimeout, addEventListener, requestAnimationFrame, isTop } = env;
-    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA } = env.intrinsics;
+    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA, Set, WeakSet, WeakMap } = env.intrinsics;
     const USERNAME_TOKEN = /(^|\s)(username|email|webauthn)(\s|$)/i;
     const ONE_TIME_CODE = /(^|\s)one-time-code(\s|$)/i;
     const USERNAME_HINT = /user|e-?mail|login|account/i;
@@ -1051,18 +1144,20 @@
       const field = wants(kind) ? kind : null;
       if (field !== reportedFocus) sendFocus(field);
     });
-    const reportFocusSoon = () => setTimeout(reportFocus, 0);
+    const reportFocusSoon = later(reportFocus, 0);
     const focusQuery = guard((query) => {
       if (!isTop || !config || typeof query !== "string" || !query || query.length > 64) return;
       const kind = loginFieldKind(deepActive(document, 0), revealed());
       sendFocus(wants(kind) ? kind : null, query);
     });
     const focusGained = () => {
+      if (!config) return;
       reportFocus();
       reportFocusSoon();
     };
     const focusLost = guard(() => {
-      if (isTop && config && reportedFocus !== null) sendFocus(null);
+      if (!config) return;
+      if (reportedFocus !== null) sendFocus(null);
       reportFocusSoon();
     });
     const codeKey = (url) => {
@@ -1144,22 +1239,24 @@
     const listen = () => {
       if (listening) return;
       listening = true;
-      watchDocument(document);
+      if (isTop) {
+        watchDocument(document);
+        addEventListener("focus", focusGained, true);
+        addEventListener("blur", focusLost, true);
+        document.addEventListener("focusin", () => findsCodes() && scanSoon(), true);
+        document.addEventListener("load", (e) => findsCodes() && e.target && e.target.localName === "img" && scanSoon(), true);
+        document.addEventListener("visibilitychange", () => findsCodes() && scanSoon());
+        addEventListener("pageshow", (e) => e.isTrusted && e.persisted && forgetFound());
+      }
       document.addEventListener("focusin", updateKey, true);
-      document.addEventListener("focusin", () => findsCodes() && scanSoon(), true);
       document.addEventListener(
         "focusout",
         guard((e) => {
-          setTimeout(() => document.activeElement !== e.target && updateKey(), 0);
+          if (config) setTimeout(() => document.activeElement !== e.target && updateKey(), 0);
         }),
         true,
       );
       document.addEventListener("input", noteInput, true);
-      document.addEventListener("load", (e) => findsCodes() && e.target && e.target.localName === "img" && scanSoon(), true);
-      document.addEventListener("visibilitychange", () => findsCodes() && scanSoon());
-      addEventListener("pageshow", (e) => e.isTrusted && e.persisted && forgetFound());
-      addEventListener("focus", focusGained, true);
-      addEventListener("blur", focusLost, true);
       addEventListener("scroll", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())), { passive: true, capture: true });
       addEventListener("resize", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())));
       addEventListener("pagehide", hideHint);
@@ -1235,6 +1332,9 @@
     const Detector = typeof scope.BarcodeDetector === "function" ? scope.BarcodeDetector : null;
     const detect = Detector && Detector.prototype ? Detector.prototype.detect : null;
     return {
+      Set,
+      WeakSet,
+      WeakMap,
       charCodeAt: String.prototype.charCodeAt,
       promiseThen: Promise.prototype.then,
       imul: Math.imul,
@@ -1246,7 +1346,7 @@
   const nativeMutationObserver = window.MutationObserver;
   const nativeAddListener = EventTarget.prototype.addEventListener;
   const fieldIntrinsics = fieldProviderIntrinsics(window);
-  const fieldProviders = fieldProviderKit({
+  const fieldEnvironment = {
     document,
     send,
     guard,
@@ -1261,10 +1361,14 @@
     requestAnimationFrame,
     isTop,
     intrinsics: fieldIntrinsics,
-  });
-  handlers.fieldProvider = fieldProviders.configure;
-  handlers.fieldFocusQuery = (message) => fieldProviders.focusQuery(message && message.query);
-  handlers.fieldProviderHint = fieldProviders.hint;
+  };
+  let fieldProviders;
+  const getFieldProviders = () => (fieldProviders ??= fieldProviderKit(fieldEnvironment));
+  handlers.fieldProvider = (state) => {
+    if (state || fieldProviders) getFieldProviders().configure(state);
+  };
+  handlers.fieldFocusQuery = (message) => fieldProviders?.focusQuery(message && message.query);
+  handlers.fieldProviderHint = (state) => fieldProviders?.hint(state);
   const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
   const typedByUser = new WeakSet();
   let revealedField = null;
@@ -1276,7 +1380,6 @@
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2.1"/></svg>';
   const EYE_SLASH =
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.8A6.6 6.6 0 0 1 8 3.5c4.1 0 6.5 4.5 6.5 4.5a11 11 0 0 1-1.7 2.2M4.3 4.9C2.5 6.1 1.5 8 1.5 8s2.4 4.5 6.5 4.5c1.2 0 2.3-.4 3.2-.9"/><path d="M6.6 6.6a2.1 2.1 0 0 0 2.8 2.8"/><path d="M2 2l12 12"/></svg>';
-  const { hasOwnToggle } = fieldProviders;
   const placeEye = () => {
     if (!eyeHost || !eyeField) return;
     const r = eyeField.getBoundingClientRect();
@@ -1300,6 +1403,7 @@
     revealedField = null;
     if (el.type === "text") el.type = "password";
     if (eyeButton) eyeButton.innerHTML = EYE;
+    syncEyeInput();
   };
   const ensureEye = () => {
     if (eyeHost && eyeHost.isConnected) return;
@@ -1342,7 +1446,7 @@
       if (!(el instanceof HTMLInputElement && isPassword(el)) && !revealedField) setEyeListeners(false);
       return;
     }
-    if (eyeField !== el && hasOwnToggle(el)) return hideEye();
+    if (eyeField !== el && getFieldProviders().hasOwnToggle(el)) return hideEye();
     setEyeListeners(true);
     ensureEye();
     eyeField = el;
@@ -1350,9 +1454,26 @@
     placeEye();
   });
   let eyeListening = false;
+  let eyeInputListening = false;
+  const setEyeInputListener = (on) => {
+    if (on === eyeInputListening) return;
+    eyeInputListening = on;
+    apply(on ? listen : unlisten, window, ["input", onEyeInput, true]);
+  };
+  const syncEyeInput = () => {
+    if (revealedField && revealedField.isConnected === false) conceal();
+    if (eyeField && eyeField.isConnected === false) hideEye();
+    const active = document.activeElement;
+    const focused = active instanceof HTMLInputElement;
+    if (!eyeField && !revealedField && !(focused && isPassword(active))) setEyeListeners(false);
+    setEyeInputListener(focused || !!eyeField || !!revealedField);
+  };
   const onEyeInput = guard((e) => {
     const el = e.target;
-    if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
+    if (!(el instanceof HTMLInputElement) || !isPassword(el)) {
+      if (!(el instanceof HTMLInputElement) || el !== document.activeElement) syncEyeInput();
+      return;
+    }
     setEyeListeners(true);
     if (!el.value) typedByUser.delete(el);
     else if (e.isTrusted) typedByUser.add(el);
@@ -1367,6 +1488,7 @@
       if (document.activeElement === e.target) return;
       if (revealedField === e.target) conceal();
       updateEye();
+      syncEyeInput();
     }, 0);
   });
   const onEyeKeyDown = (e) => revealedField && e.key === "Enter" && conceal();
@@ -1381,25 +1503,27 @@
     if (on === eyeListening) return;
     eyeListening = on;
     const method = on ? listen : unlisten;
-    apply(method, document, ["focusout", onEyeFocusOut, true]);
     apply(method, document, ["keydown", onEyeKeyDown, true]);
     apply(method, document, ["click", onEyeClick, true]);
     apply(method, window, ["scroll", onEyeScroll, { passive: true, capture: true }]);
     apply(method, window, ["resize", onEyeResize]);
   };
-  document.addEventListener("input", onEyeInput, true);
+  if (typeof HTMLInputElement === "function") syncEyeInput();
   addEventListener("submit", conceal, true);
   addEventListener("pagehide", conceal, true);
-  document.addEventListener(
+  addEventListener(
     "focusin",
+    guard(() => {
+      syncEyeInput();
+      if (eyeListening || (eyeInputListening && isPassword(document.activeElement))) updateEye();
+    }),
+    true,
+  );
+  addEventListener(
+    "focusout",
     guard((e) => {
-      const el = e.target instanceof HTMLInputElement ? e.target : document.activeElement;
-      if (el instanceof HTMLInputElement && isPassword(el)) {
-        setEyeListeners(true);
-        updateEye();
-      } else if (eyeListening) {
-        updateEye();
-      }
+      if (eyeListening) onEyeFocusOut(e);
+      if (eyeInputListening) syncEyeInput();
     }),
     true,
   );
@@ -1700,6 +1824,8 @@
     const MAX_SITE_PEEK_URL = 8192;
     const namespace = getter(Element.prototype, "namespaceURI");
     const timeStamp = getter(Event.prototype, "timeStamp");
+    const clickCountGet = window.UIEvent && Object.getOwnPropertyDescriptor(UIEvent.prototype, "detail")?.get;
+    const clickCount = (e) => (clickCountGet ? apply(clickCountGet, e, []) : 0);
     const persisted = getter(PageTransitionEvent.prototype, "persisted");
     const pageOrigin = location.origin;
     const pageHost = location.hostname;
@@ -1712,11 +1838,12 @@
     const selectionOf = Document.prototype.getSelection;
     const collapsed = getter(Selection.prototype, "isCollapsed");
     const now = () => apply(dateNow, Date, []);
+    const svgHref = (el) => apply(getAttribute, el, ["href"]) ?? apply(getAttributeNS, el, ["http://www.w3.org/1999/xlink", "href"]);
     const linkUrl = (el) => {
       const name = localName(el);
       if (name !== "a" && name !== "area") return null;
       if (namespace(el) === SVG) {
-        const raw = apply(getAttribute, el, ["href"]) ?? apply(getAttributeNS, el, ["http://www.w3.org/1999/xlink", "href"]);
+        const raw = svgHref(el);
         return raw === null ? "" : urlHref(new URLCtor(raw, baseURI(el)));
       }
       if (!apply(hasAttribute, el, ["href"])) return "";
@@ -1745,6 +1872,25 @@
       }
       return false;
     };
+    let linkFocused = false;
+    const reportLinkFocus = guard((event) => {
+      if (!event.isTrusted) return;
+      let focused = false;
+      if (event.type === "focusin") {
+        const target = apply(composedPath, event, [])[0];
+        if (target && nodeType(target) === 1 && (localName(target) === "a" || localName(target) === "area")) {
+          const hasHref = namespace(target) === SVG ? svgHref(target) !== null : apply(hasAttribute, target, ["href"]);
+          focused = hasHref && !(namespace(target) === XHTML && isContentEditable(target))
+            && !apply(test, /^(textbox|searchbox)$/i, [apply(getAttribute, target, ["role"])]);
+        }
+      }
+      if (linkFocused === focused) return;
+      linkFocused = focused;
+      send("linkFocus", focused);
+    });
+    addEventListener("focusin", reportLinkFocus, true);
+    addEventListener("focusout", reportLinkFocus, true);
+    addEventListener("pagehide", reportLinkFocus, true);
     const peekable = (hit) =>
       !!hit && !!hit.url && !apply(hasAttribute, hit.link, ["download"]) && apply(test, /^https?:/i, [hit.url]) && !inEditable(hit.path);
     const keys = (e) => ({ alt: altKey(e), shift: shiftKey(e), meta: metaKey(e), ctrl: ctrlKey(e) });
@@ -1849,17 +1995,14 @@
       }),
       true,
     );
-    addEventListener(
-      "click",
-      guard((e) => {
-        const shown = peeked;
-        if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
-        peeked = null;
-        apply(preventDefault, e, []);
-        apply(stopImmediatePropagation, e, []);
-      }),
-      true,
-    );
+    const consumePeekClick = guard((e) => {
+      const shown = peeked;
+      if (!shown || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return false;
+      peeked = null;
+      apply(preventDefault, e, []);
+      apply(stopImmediatePropagation, e, []);
+      return true;
+    });
     const defaultPrevented = getter(Event.prototype, "defaultPrevented");
     const scheduleTimeout = window.setTimeout;
     const carriesUrl = (url) => apply(test, /[?&][^=&#]*=(https?(:|%3A)(\/\/|%2F%2F))/i, [url]);
@@ -1879,9 +2022,9 @@
     const eventPhaseOf = getter(Event.prototype, "eventPhase");
     const weakHas = WeakSet.prototype.has;
     const weakAdd = WeakSet.prototype.add;
-    const noteOpening = (url, blankWindow) => {
+    const noteOpening = (url, blankWindow, mouse) => {
       openingsNoted++;
-      send("newTabLink", blankWindow ? { url, blankWindow: true } : { url });
+      send("newTabLink", blankWindow ? { url, blankWindow: true } : mouse ? { url, mouse: true } : { url });
     };
     const leftEmpty = (opened) => {
       if (!opened) return false;
@@ -1914,43 +2057,53 @@
       const cancelled = defaultPrevented(e);
       if (cancelled && !(leftEmpty(click.openedWindow) && openingsNoted === click.notedBefore)) return;
       const url = linkUrl(link);
-      if (url && apply(test, /^https?:/i, [url])) noteOpening(url, cancelled);
+      if (url && apply(test, /^https?:/i, [url])) {
+        const mouse = !cancelled && clickCount(e) > 0 && matches(/^_blank$/i, targetOf(link));
+        noteOpening(url, cancelled, mouse);
+      }
     };
-    addEventListener(
-      "click",
-      guard((e) => {
-        const site = siteClick;
-        siteClick = null;
-        if (!e.isTrusted || button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
-        const hit = linkAt(e);
-        noteAppLinkTab(e, hit);
-        if (!peekable(hit)) return;
-        const path = apply(composedPath, e, []);
-        const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
-        const link = forSite ? site.link : hit.link;
-        const click = { event: e, notedBefore: openingsNoted, openedWindow: null };
-        clickInFlight = click;
-        let decided = false;
-        const decide = guard((ev) => {
-          if (ev !== e || decided) return;
+    const noteLinkClick = guard((e) => {
+      const site = siteClick;
+      siteClick = null;
+      if (button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
+      const hit = linkAt(e);
+      noteAppLinkTab(e, hit);
+      if (!peekable(hit)) return;
+      const path = hit.path;
+      const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
+      const link = forSite ? site.link : hit.link;
+      const click = { event: e, notedBefore: openingsNoted, openedWindow: null };
+      clickInFlight = click;
+      let decided = false;
+      const decide = guard((ev) => {
+        if (ev !== e || decided) return;
+        decided = true;
+        if (clickInFlight === click) clickInFlight = null;
+        if (forSite && replacesPage(link)) return peekSiteLink(e, link);
+        noteNewTabLink(e, link, click);
+      });
+      apply(listen, window, ["click", decide]);
+      apply(scheduleTimeout, window, [
+        guard(() => {
+          apply(unlisten, window, ["click", decide]);
+          if (decided) return;
           decided = true;
           if (clickInFlight === click) clickInFlight = null;
-          if (forSite && replacesPage(link)) return peekSiteLink(e, link);
+          if (forSite && replacesPage(link)) return trace("the click never reached the window", {});
           noteNewTabLink(e, link, click);
-        });
-        apply(listen, window, ["click", decide]);
-        apply(scheduleTimeout, window, [
-          guard(() => {
-            apply(unlisten, window, ["click", decide]);
-            if (decided) return;
-            decided = true;
-            if (clickInFlight === click) clickInFlight = null;
-            if (forSite && replacesPage(link)) return trace("the click never reached the window", {});
-            noteNewTabLink(e, link, click);
-          }),
-          0,
-        ]);
-      }),
+        }),
+        0,
+      ]);
+    });
+    addEventListener(
+      "click",
+      (e) => {
+        if (!e.isTrusted) {
+          siteClick = null;
+          return;
+        }
+        if (!consumePeekClick(e)) noteLinkClick(e);
+      },
       true,
     );
     const userActivationOf = window.Navigator && Object.getOwnPropertyDescriptor(Navigator.prototype, "userActivation");
@@ -1976,7 +2129,16 @@
           if (peekable({ link, url, path: [link] })) noteOpening(url);
         });
       });
+      const isLink = (el) => {
+        try {
+          const name = localName(el);
+          return name === "a" || name === "area";
+        } catch {
+          return false;
+        }
+      };
       const click = asNative(clickDescriptor.value, (target, self, args) => {
+        if (!isLink(self)) return apply(target, self, args);
         const settle = watchScriptedLinkClick(self);
         try {
           return apply(target, self, args);
@@ -2029,7 +2191,6 @@
       Object.defineProperty(window, "open", { ...openDescriptor, value: open });
     }
     addEventListener("pageshow", guard((e) => e.isTrusted && persisted(e) && send("peekHello", {})));
-    addEventListener("pagehide", guard((e) => e.isTrusted && send("peekGone", {})));
   } catch (e) {}
 
   try {
@@ -2312,11 +2473,15 @@
   const pointerLockGetter = documentGetter("pointerLockElement");
   const fullscreenGetter = documentGetter("fullscreenElement");
   const holds = (get) => !!(get && apply(get, document, []));
+  let hadExclusive = false;
   const tellExclusive = guard((e) => {
     if (!e.isTrusted) return;
     const pointerLock = holds(pointerLockGetter);
-    send("exclusive", { held: pointerLock || holds(fullscreenGetter), pointerLock });
+    const held = pointerLock || holds(fullscreenGetter);
+    hadExclusive ||= held;
+    send("exclusive", { held, pointerLock });
   });
+  addEventListener("pagehide", guard((e) => e.isTrusted && hadExclusive && send("peekGone", {})));
   document.addEventListener("pointerlockchange", tellExclusive);
   document.addEventListener("fullscreenchange", tellExclusive);
   const documentHasFocus = Document.prototype.hasFocus;
@@ -2576,7 +2741,19 @@
       if (el) observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
     for (const ms of [300, 1000, 3000]) after(() => whenIdle(scheduleTheme), ms);
   };
-  onReady(startTheme);
+  const THEME_FIRST_PAINT_WAIT_MS = 100;
+  const startThemeAfterFirstPaint = () => {
+    if (document.hidden) return startTheme();
+    let started = false;
+    const startOnce = () => {
+      if (started) return;
+      started = true;
+      startTheme();
+    };
+    nextFrame(() => after(startOnce, 0));
+    after(startOnce, THEME_FIRST_PAINT_WAIT_MS);
+  };
+  onReady(startThemeAfterFirstPaint);
   const resetScrollBandCaches = () => {
     nonBandScrollers = new WeakMap();
     bandScrollers = new WeakSet();
@@ -2929,6 +3106,315 @@
     );
   } catch (e) {}
 
+  const ZAP_MAX_MATCHES = 100;
+  const ZAP_MAX_CANDIDATES = 15;
+  const ZAP_STAGES = [
+    { steps: 1, keep: 90, up: 8, down: 0 },
+    { steps: 3, keep: 12, up: 3, down: 2 },
+  ];
+  const ZAP_WORDS = [
+    "data", "inline", "grid", "meta", "avatar", "card", "col", "item", "info", "line", "text", "title", "header", "footer",
+    "button", "link", "icon", "image", "logo", "menu", "nav", "search", "social", "tag", "time", "video", "audio", "widget",
+    "wrapper", "content", "container", "main", "section", "article", "aside", "page", "post", "sidebar", "site", "author",
+    "category", "date", "entry", "excerpt", "featured", "gallery", "navigation", "next", "pagination", "permalink", "previous",
+  ];
+  const ZAP_BAD_PAIRS = [
+    "jz", "jx", "jq", "jv", "jw", "zj", "zx", "zq", "zk", "zv", "zw", "xj", "xz", "xq", "xk", "xv", "xw", "qj", "qz", "qx", "qk",
+    "qv", "qw", "kz", "kx", "kq", "kv", "kw", "vj", "vz", "vx", "vq", "vk", "vw", "wj", "wx", "wq",
+  ];
+  const ZAP_SEMANTIC_TAGS = new Set([
+    "a", "article", "aside", "blockquote", "button", "details", "dialog", "dl", "fieldset", "figcaption", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main", "nav", "pre", "section", "p", "svg", "picture", "video",
+    "iframe", "object",
+  ]);
+  const ZAP_ATTRIBUTE_SCORES = new Map([["aria-label", 0.8], ["tabindex", 0.5], ["role", 0.5], ["data-testid", 1], ["href", 0.6]]);
+  const zapQuery = (selector, root) => {
+    try {
+      return root.querySelectorAll(selector);
+    } catch (e) {
+      return [];
+    }
+  };
+  const zapKnown = (s) => ZAP_WORDS.some((word) => s.includes(word));
+  const zapGibberish = (s) => {
+    if (!s) return false;
+    if ([...s].filter((c) => c >= "0" && c <= "9").length > 2) return true;
+    const last = s[s.length - 1];
+    if (last >= "A" && last <= "Z" && s.toUpperCase() !== s) return true;
+    const chunks = [];
+    let chunk = s[0];
+    for (let i = 1; i < s.length; i++) {
+      if ("aeiouAEIOU-_ ".includes(s[i])) {
+        chunks.push(chunk);
+        chunk = s[i];
+      } else chunk += s[i];
+    }
+    chunks.push(chunk);
+    if (chunks.some((c) => c.length > 4)) return true;
+    const lower = s.toLowerCase();
+    return ZAP_BAD_PAIRS.some((pair) => lower.includes(pair));
+  };
+  const zapNameScore = (name) => (zapKnown(name) ? 1 : zapGibberish(name) ? -1 : -0.5);
+  const zapValueScore = (name, value) =>
+    !zapKnown(value) && zapGibberish(value) ? -1 : ZAP_ATTRIBUTE_SCORES.get(name) ?? 0.3;
+  const zapWordSplit = /[\s\-/]/;
+  const zapFirstWord = (value) => {
+    const rest = value.slice(1).split(zapWordSplit);
+    if (value && rest.length !== 1) return value[0] + rest[0];
+  };
+  const zapLastWord = (value) => {
+    const words = value.split(zapWordSplit);
+    if (value && words.length !== 1) return words[words.length - 1];
+  };
+  const zapTermsOf = (el, ctx) => {
+    let terms = ctx.terms.get(el);
+    if (terms) return terms;
+    terms = [];
+    const id = el.getAttribute("id");
+    if (id) terms.push({ term: "#" + CSS.escape(id), score: zapNameScore(id) });
+    for (const name of el.classList) terms.push({ term: "." + CSS.escape(name), score: zapNameScore(name) });
+    for (const { name, value } of el.attributes) {
+      if (name === "id" || name === "class") continue;
+      const score = zapValueScore(name, value);
+      terms.push({ term: `[${name}]`, score: -0.1 });
+      terms.push({ term: `[${name}="${CSS.escape(value)}"]`, score });
+      const first = zapFirstWord(value);
+      if (first) terms.push({ term: `[${name}^="${CSS.escape(first)} "]`, score });
+      const last = zapLastWord(value);
+      if (last) terms.push({ term: `[${name}$=" ${CSS.escape(last)}"]`, score });
+    }
+    const siblings = el.parentElement && el.parentElement.children;
+    if (siblings) {
+      const first = siblings[0] === el, final = siblings[siblings.length - 1] === el;
+      if (first) terms.push({ term: ":first-child", score: -0.1 });
+      if (final) terms.push({ term: ":last-child", score: -0.1 });
+      if (!first && !final) terms.push({ term: `:nth-child(${[...siblings].indexOf(el) + 1})`, score: -0.1 });
+    }
+    const tag = el.localName;
+    terms.push({ term: tag, score: ZAP_SEMANTIC_TAGS.has(tag) ? 0.5 : tag.includes("-") ? 1 : -0.1 });
+    ctx.terms.set(el, terms);
+    return terms;
+  };
+  const zapCount = (ctx, selector) => {
+    let count = ctx.counts.get(selector);
+    if (count === undefined) ctx.counts.set(selector, (count = zapQuery(selector, document).length));
+    return count;
+  };
+  const zapSelectorOf = ({ ancestors, own, descendants }) => {
+    const base = [...ancestors, own].join(" ");
+    return descendants.length ? `${base}:has(${descendants.join(" ")})` : base;
+  };
+  const zapNarrowed = (c, ctx, change, score) => {
+    const next = { ...c, ...change };
+    next.selector = zapSelectorOf(next);
+    next.matches = zapCount(ctx, next.selector);
+    next.score = c.score + score;
+    return next;
+  };
+  const zapAncestors = (c, depth, ctx) => {
+    const out = [];
+    for (let level = 1; level <= depth; level++) {
+      let up = c.top;
+      for (let i = 0; i < level && up; i++) up = up.parentElement;
+      if (!up) break;
+      for (const direct of level === 1 ? [false, true] : [false])
+        for (const { term, score } of zapTermsOf(up, ctx)) {
+          const ancestors = [term, ...c.ancestors];
+          if (direct) ancestors.splice(1, 0, ">");
+          const next = zapNarrowed(c, ctx, { ancestors, top: up }, score + (direct ? -0.1 : 0));
+          if (next.matches) out.push(next);
+        }
+    }
+    return out;
+  };
+  const zapAtDepth = (el, depth) => (depth === 0 ? [el] : [...el.children].flatMap((child) => zapAtDepth(child, depth - 1)));
+  const zapDescendants = (c, depth, ctx) => {
+    const out = [];
+    for (let level = 1; level <= depth; level++) {
+      const seen = new Set();
+      for (const el of zapAtDepth(c.low, level))
+        for (const direct of level === 1 ? [false, true] : [false])
+          for (const { term, score } of zapTermsOf(el, ctx)) {
+            if (score < 0.5) continue;
+            const descendants = direct ? [...c.descendants, ">", term] : [...c.descendants, term];
+            const next = zapNarrowed(c, ctx, { descendants, low: el }, score + (direct ? -0.1 : 0));
+            if (seen.has(next.selector)) continue;
+            seen.add(next.selector);
+            if (next.matches) out.push(next);
+          }
+    }
+    return out;
+  };
+  const zapSpread = (items, limit, score) => {
+    const live = items.filter((c) => c.matches > 0).sort((a, b) => score(b) - score(a));
+    if (live.length <= limit) return live;
+    const buckets = Math.min(limit, 20);
+    const logs = live.map((c) => Math.log10(c.matches));
+    const low = Math.min(...logs);
+    const width = (Math.max(...logs) - low) / buckets;
+    const perBucket = Math.ceil(limit / buckets);
+    const groups = [];
+    live.forEach((c, i) => {
+      const group = (groups[width ? Math.min(buckets - 1, Math.floor((logs[i] - low) / width)) : 0] ??= []);
+      if (group.length < perBucket) group.push(c);
+    });
+    return groups.flat();
+  };
+  const zapSearch = (seeds, stage, ctx) => {
+    let found = seeds;
+    const expanded = new Set();
+    for (let step = 0; step < stage.steps; step++) {
+      const fresh = found.filter((c) => !expanded.has(c.selector));
+      const wider = fresh.flatMap((c) => [...zapAncestors(c, stage.up, ctx), ...zapDescendants(c, stage.down, ctx)]);
+      found = zapSpread([...found, ...wider].sort((a, b) => a.matches - b.matches), stage.keep, (c) => c.score);
+      for (const c of fresh) expanded.add(c.selector);
+    }
+    return found;
+  };
+  const zapLook = (el) => {
+    const s = getComputedStyle(el);
+    return [s.fontFamily, s.fontSize, s.color, s.backgroundColor, s.textDecoration, s.fontWeight].join("/");
+  };
+  const zapUniform = (selector) => {
+    const all = zapQuery(selector, document);
+    const first = all.length > 1 && zapLook(all[0]);
+    for (let i = 1; i < all.length; i++) if (zapLook(all[i]) !== first) return false;
+    return true;
+  };
+  const zapCandidates = (el) => {
+    const ctx = { counts: new Map(), terms: new Map() };
+    const seeds = zapTermsOf(el, ctx).map(({ term, score }) => ({
+      selector: term,
+      matches: zapCount(ctx, term),
+      score,
+      own: term,
+      ancestors: [],
+      descendants: [],
+      top: el,
+      low: el,
+    }));
+    const unique = new Map();
+    for (const stage of ZAP_STAGES)
+      for (const c of zapSearch(seeds, stage, ctx)) if (!unique.has(c.selector)) unique.set(c.selector, c);
+    const usable = [...unique.values()]
+      .filter((c) => !zapQuery(c.selector, el).length && c.matches <= ZAP_MAX_MATCHES)
+      .map((c) => ({ ...c, score: c.score + (zapUniform(c.selector) ? 20 : 0) }));
+    const best = new Map();
+    for (const c of zapSpread(usable, ZAP_MAX_CANDIDATES, (c) => c.score)) {
+      const kept = best.get(c.matches);
+      if (!kept || c.score > kept.score) best.set(c.matches, c);
+    }
+    return [...best.values()].sort((a, b) => a.matches - b.matches).map(({ selector, matches }) => ({ selector, matches }));
+  };
+
+  const ZAP_SWALLOWED = ["pointerdown", "pointerup", "mousedown", "mouseup", "dblclick", "auxclick"];
+  const ZAP_LOOK = `
+    div { position: fixed; box-sizing: border-box; border: 2px solid #0a84ff; border-radius: 3px; background: rgba(10, 132, 255, 0.14); }
+    .picked div { border-color: #ff453a; background: rgba(255, 69, 58, 0.24); }`;
+  let zap = null;
+  const zapDraw = (layer, elements) => {
+    layer.replaceChildren(
+      ...elements.slice(0, ZAP_MAX_MATCHES).flatMap((el) => {
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height) return [];
+        const box = document.createElement("div");
+        box.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+        return [box];
+      }),
+    );
+  };
+  const zapRedraw = () => {
+    zapDraw(zap.hoverLayer, zap.hovered ? [zap.hovered] : []);
+    zapDraw(zap.pickedLayer, zap.picked);
+  };
+  const zapSchedule = () => {
+    if (zap.queued) return;
+    zap.queued = true;
+    apply(raf, window, [
+      guard(() => {
+        if (!zap) return;
+        zap.queued = false;
+        if (zap.point) zap.hovered = document.elementFromPoint(zap.point[0], zap.point[1]);
+        zap.point = null;
+        zapRedraw();
+      }),
+    ]);
+  };
+  const zapReport = () => {
+    const { levels, level } = zap.pick;
+    const { selector, matches } = levels[level];
+    zap.picked = [...zapQuery(selector, document)];
+    zapRedraw();
+    send("zapPicked", { selector, matches, levels: levels.map((l) => l.selector) });
+  };
+  const zapPick = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    if (!el) return;
+    zap.host.remove();
+    let levels;
+    try {
+      levels = zapCandidates(el);
+    } finally {
+      document.documentElement.append(zap.host);
+    }
+    if (!levels.length) return;
+    zap.pick = { levels, level: 0 };
+    zapReport();
+  };
+  const zapSwallow = (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const zapListeners = [
+    ...ZAP_SWALLOWED.map((type) => [type, zapSwallow]),
+    [
+      "mousemove",
+      (e) => {
+        zap.point = [e.clientX, e.clientY];
+        zapSchedule();
+      },
+    ],
+    ["scroll", zapSchedule],
+    ["resize", zapSchedule],
+  ];
+  for (const [type, listener] of zapListeners) {
+    const gated = guard((e) => zap && listener(e));
+    addEventListener(type, gated, true);
+  }
+  const zapClick = guard((e) => {
+    if (!zap) return;
+    zapSwallow(e);
+    if (e.isTrusted && e.button === 0) zapPick(e.clientX, e.clientY);
+  });
+  handlers.zapStart = () => {
+    if (zap) return;
+    addEventListener("click", zapClick, true);
+    const host = document.createElement("ardia-zap");
+    host.style.cssText = "all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important";
+    const frames = document.createElement("style");
+    frames.textContent = "iframe,embed,object{pointer-events:none!important}";
+    const look = document.createElement("style");
+    look.textContent = ZAP_LOOK;
+    const hoverLayer = document.createElement("div");
+    const pickedLayer = document.createElement("div");
+    pickedLayer.className = "picked";
+    host.attachShadow({ mode: "closed" }).append(look, hoverLayer, pickedLayer);
+    host.append(frames);
+    zap = { host, hoverLayer, pickedLayer, hovered: null, picked: [], pick: null, point: null, queued: false };
+    document.documentElement.append(host);
+  };
+  handlers.zapStop = () => {
+    if (!zap) return;
+    removeEventListener("click", zapClick, true);
+    zap.host.remove();
+    zap = null;
+  };
+  handlers.zapRelated = ({ level }) => {
+    if (!zap || !zap.pick || !isFinite(level)) return;
+    zap.pick.level = Math.max(0, Math.min(Math.floor(level), zap.pick.levels.length - 1));
+    zapReport();
+  };
+
   const scrollDirection = () => {
     const DOWN = 24, UP = 12, MIN_RANGE = 120, SETTLE = 300, GESTURE = 300;
     const paged = (snap, vertical) => {
@@ -3062,6 +3548,28 @@
     ],
   ];
   let directionListening = false;
+  let startTold = false;
+  let backFromCache = false;
+  const scrolledDown = () => {
+    const down = (el) => el.scrollTop > 2 && el.clientHeight >= innerHeight * 0.5 && el.clientWidth >= innerWidth * 0.5;
+    const doc = document.scrollingElement || document.documentElement;
+    if (doc?.scrollTop > 2 || (scroller && down(scroller))) return true;
+    let el = document.elementFromPoint?.(innerWidth / 2, innerHeight / 2);
+    while (el && !down(el)) el = el.parentElement;
+    return !!el;
+  };
+  const tellTop = (onlyAtTop) => {
+    if (directionListening && !(onlyAtTop && scrolledDown())) send("scroll", { state: "top" });
+  };
+  const tellStart = () => {
+    if (startTold || !directionListening) return;
+    const opened = performance.getEntriesByType?.("navigation")[0]?.type;
+    if (!opened) return;
+    startTold = true;
+    const keepsPlace = backFromCache || opened === "reload" || opened === "back_forward";
+    if (!keepsPlace || document.readyState === "complete") tellTop(keepsPlace);
+    else addEventListener("load", (e) => e.isTrusted && requestAnimationFrame(() => tellTop(true)));
+  };
   handlers.scrollDirection = (on) => {
     if (!on === !directionListening) return;
     directionListening = !!on;
@@ -3071,10 +3579,82 @@
     smallScrollers = new WeakMap();
     for (const [type, listener, options] of directionListeners)
       on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
+    tellStart();
   };
   const askScrollDirection = () => send("scrollDirectionAsk", {});
-  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && askScrollDirection());
+  addEventListener("pageshow", (e) => {
+    if (!e.isTrusted || !e.persisted) return;
+    askScrollDirection();
+    startTold = false;
+    backFromCache = true;
+    tellStart();
+  });
   document.addEventListener("prerenderingchange", (e) => e.isTrusted && askScrollDirection());
+
+  if (web && isTop && typeof ToggleEvent === "function" && typeof CSSStyleDeclaration === "function") {
+    const toggleNewState = Object.getOwnPropertyDescriptor(ToggleEvent.prototype, "newState")?.get;
+    const toggleTarget = Object.getOwnPropertyDescriptor(Event.prototype, "target")?.get;
+    const popoverNodeType = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")?.get;
+    const popoverLocalName = Object.getOwnPropertyDescriptor(Element.prototype, "localName")?.get;
+    const popoverNamespace = Object.getOwnPropertyDescriptor(Element.prototype, "namespaceURI")?.get;
+    const popoverAttr = Element.prototype.getAttribute;
+    const popoverShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot")?.get;
+    const popoverFirstChild = Object.getOwnPropertyDescriptor(Node.prototype, "firstChild")?.get;
+    const popoverNextSibling = Object.getOwnPropertyDescriptor(Node.prototype, "nextSibling")?.get;
+    const popoverStyle = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "style")?.get;
+    const setPopoverStyle = CSSStyleDeclaration.prototype.setProperty;
+    const icloudCompletionFrame =
+      /^chrome-extension:\/\/(?:pejdijmoenmkgeppbflobdenhhabjlaj|mfbcdcnpokpoajjciilocoachedjkima)\/completion_list\.html(?:[?#]|$)/;
+    const manualPopover = /^manual$/i;
+    const xhtmlNamespace = "http://www.w3.org/1999/xhtml";
+    if (
+      toggleNewState &&
+      toggleTarget &&
+      popoverNodeType &&
+      popoverLocalName &&
+      popoverNamespace &&
+      popoverAttr &&
+      popoverShadowRoot &&
+      popoverFirstChild &&
+      popoverNextSibling &&
+      popoverStyle &&
+      setPopoverStyle
+    ) {
+      addEventListener(
+        "beforetoggle",
+        guard((e) => {
+          if (e.isTrusted !== true || apply(toggleNewState, e, []) !== "open") return;
+          const target = apply(toggleTarget, e, []);
+          if (!target || apply(popoverNodeType, target, []) !== 1) return;
+          if (apply(popoverLocalName, target, []) !== "div" || apply(popoverNamespace, target, []) !== xhtmlNamespace) return;
+          const popover = apply(popoverAttr, target, ["popover"]);
+          if (typeof popover !== "string" || !apply(matchesPattern, manualPopover, [popover])) return;
+          const shadow = apply(popoverShadowRoot, target, []);
+          if (!shadow) return;
+          let isICloudList = false;
+          for (
+            let child = apply(popoverFirstChild, shadow, []), seen = 0;
+            child && seen < 8;
+            child = apply(popoverNextSibling, child, []), seen++
+          ) {
+            if (apply(popoverNodeType, child, []) !== 1) continue;
+            if (apply(popoverLocalName, child, []) !== "iframe" || apply(popoverNamespace, child, []) !== xhtmlNamespace) continue;
+            const src = apply(popoverAttr, child, ["src"]);
+            if (typeof src === "string" && apply(matchesPattern, icloudCompletionFrame, [src])) {
+              isICloudList = true;
+              break;
+            }
+          }
+          if (!isICloudList) return;
+          const style = apply(popoverStyle, target, []);
+          if (!style) return;
+          apply(setPopoverStyle, style, ["transition", "none", "important"]);
+          apply(setPopoverStyle, style, ["animation", "none", "important"]);
+        }),
+        { capture: true, passive: true },
+      );
+    }
+  }
 
   return receive;
 })

@@ -36,7 +36,9 @@ fn left_behind(
     visits: &mut HashMap<TabId, HashSet<Visit>>,
     open: Vec<(TabId, Visit)>,
     alive: impl Fn(&TabId) -> bool,
+    still_forgotten: impl Fn(&Visit) -> bool,
 ) -> Vec<Visit> {
+    visits.values_mut().for_each(|seen| seen.retain(&still_forgotten));
     for (tab, visit) in open {
         visits.entry(tab).or_default().insert(visit);
     }
@@ -87,7 +89,7 @@ impl AppCoordinator {
             .collect();
         let gone = left_behind(&mut VISITS.lock().unwrap(), open, |tab| {
             state.tab(tab.as_str()).is_some()
-        });
+        }, |visit| site_of(&visit.origin).is_some_and(|host| covers(&sites, &host)));
         let Some(engine) = self.engine() else {
             return;
         };
@@ -95,7 +97,7 @@ impl AppCoordinator {
             let Some(dir) = self.service_profile_dir(&visit.profile) else {
                 continue;
             };
-            let carry = state.engine_profile(&visit.profile);
+            let carry = state.webkit_store(&visit.profile);
             let reply = self.clear_one_site(
                 engine.clone(),
                 dir,
@@ -145,10 +147,19 @@ mod tests {
         let site = visit("https://example.com");
         let mut visits = HashMap::new();
         let open = vec![(a.clone(), site.clone()), (b.clone(), site.clone())];
-        assert!(left_behind(&mut visits, open, |_| true).is_empty());
-        assert!(left_behind(&mut visits, vec![], |tab| *tab == b).is_empty());
-        assert!(left_behind(&mut visits, vec![], |_| true).is_empty());
-        assert_eq!(left_behind(&mut visits, vec![], |_| false), vec![site]);
+        assert!(left_behind(&mut visits, open, |_| true, |_| true).is_empty());
+        assert!(left_behind(&mut visits, vec![], |tab| *tab == b, |_| true).is_empty());
+        assert!(left_behind(&mut visits, vec![], |_| true, |_| true).is_empty());
+        assert_eq!(left_behind(&mut visits, vec![], |_| false, |_| true), vec![site]);
         assert!(visits.is_empty());
+    }
+
+    #[test]
+    fn mine_a_site_kept_again_is_not_cleared_by_an_earlier_visit() {
+        let mut visits = HashMap::new();
+        let open = vec![(TabId::from("a"), visit("https://example.com"))];
+        assert!(left_behind(&mut visits, open, |_| true, |_| true).is_empty());
+        assert!(left_behind(&mut visits, vec![], |_| true, |_| false).is_empty());
+        assert!(left_behind(&mut visits, vec![], |_| false, |_| false).is_empty());
     }
 }

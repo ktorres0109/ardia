@@ -1,5 +1,6 @@
 pub mod app;
 pub mod bookmarks;
+pub mod boosts;
 pub mod data_engine;
 pub mod extensions;
 pub mod history;
@@ -65,12 +66,13 @@ impl AdapterMemory {
 
 pub struct CycleView {
     host: SyncHost,
-    state: Mutex<Arc<BrowserState>>,
+    state: Mutex<(Arc<BrowserState>, u64)>,
     members: Option<HashMap<ProfileId, i64>>,
 }
 
 impl CycleView {
-    pub fn new(host: &SyncHost, state: Arc<BrowserState>) -> Arc<CycleView> {
+    pub fn captured(host: &SyncHost) -> Arc<CycleView> {
+        let (state, revision) = host.snapshot_with_revision();
         let members = state
             .profiles
             .iter()
@@ -78,15 +80,30 @@ impl CycleView {
             .collect();
         Arc::new(CycleView {
             host: host.clone(),
-            state: Mutex::new(state),
+            state: Mutex::new((state, revision)),
+            members: Some(members),
+        })
+    }
+
+    pub fn new(host: &SyncHost, state: Arc<BrowserState>) -> Arc<CycleView> {
+        let revision = host.store_revision();
+        let members = state
+            .profiles
+            .iter()
+            .map(|(id, profile)| (id.clone(), profile.created_at))
+            .collect();
+        Arc::new(CycleView {
+            host: host.clone(),
+            state: Mutex::new((state, revision)),
             members: Some(members),
         })
     }
 
     pub fn live(host: &SyncHost) -> Arc<CycleView> {
+        let (state, revision) = host.snapshot_with_revision();
         Arc::new(CycleView {
             host: host.clone(),
-            state: Mutex::new(host.state()),
+            state: Mutex::new((state, revision)),
             members: None,
         })
     }
@@ -95,12 +112,19 @@ impl CycleView {
         if self.members.is_none() {
             return self.host.state();
         }
-        self.state.lock().clone()
+        self.state.lock().0.clone()
+    }
+
+    pub fn state_token(&self) -> u64 {
+        if self.members.is_none() {
+            return self.host.snapshot_with_revision().1;
+        }
+        self.state.lock().1
     }
 
     pub fn refresh(&self) -> Arc<BrowserState> {
-        let now = self.host.state();
-        *self.state.lock() = now.clone();
+        let (now, revision) = self.host.snapshot_with_revision();
+        *self.state.lock() = (now.clone(), revision);
         now
     }
 
@@ -155,7 +179,7 @@ impl CycleContext {
             .state()
             .profiles
             .get(profile)
-            .is_none_or(|p| p.data_id.is_none());
+            .is_none_or(|p| p.data_id.is_none() || p.own_container.is_some());
         type_synced_for(&self.doc.lock(), data_type, owns_data)
     }
 
@@ -205,7 +229,7 @@ impl CycleContext {
 pub fn type_synced_for(doc: &SyncDoc, data_type: &str, owns_data: bool) -> bool {
     let profile_data = matches!(
         data_type,
-        "bookmarks" | "history" | "passwords" | "extensions"
+        "bookmarks" | "history" | "passwords" | "extensions" | "boosts"
     );
     doc.types.get(data_type).copied().unwrap_or(false) && (owns_data || !profile_data)
 }
@@ -317,6 +341,67 @@ impl<A: Adapter> Adapter for InTodaysNames<A> {
 
     fn session_backed(&self) -> bool {
         self.0.session_backed()
+    }
+}
+
+pub struct UntilJoined {
+    pub adapter: Box<dyn Adapter>,
+    pub cx: CycleContext,
+    pub profile: ProfileId,
+}
+
+impl Adapter for UntilJoined {
+    fn prefix(&self) -> &str {
+        self.adapter.prefix()
+    }
+
+    fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
+        if pinned::claims::joining(cx.state()) {
+            return None;
+        }
+        self.adapter.extract(cx)
+    }
+
+    fn apply(
+        &mut self,
+        visible: &IndexMap<String, Value>,
+        changed: &IndexSet<String>,
+        records: &ApplyRecords,
+    ) -> bool {
+        pinned::claims::claim_in_host(&self.cx, &self.profile, records);
+        self.adapter.apply(visible, changed, records)
+    }
+
+    fn apply_waits(&self) -> bool {
+        self.adapter.apply_waits()
+    }
+
+    fn edited_at(&self, value: &Value) -> Option<i64> {
+        self.adapter.edited_at(value)
+    }
+
+    fn extracts_only_from(&self) -> Option<u64> {
+        self.adapter.extracts_only_from()
+    }
+
+    fn adopt_remote_on_join(&self) -> bool {
+        self.adapter.adopt_remote_on_join()
+    }
+
+    fn publish_after_pull(&self) -> bool {
+        self.adapter.publish_after_pull()
+    }
+
+    fn extract_uses_base(&self) -> bool {
+        self.adapter.extract_uses_base()
+    }
+
+    fn saves_whole(&self) -> bool {
+        self.adapter.saves_whole()
+    }
+
+    fn session_backed(&self) -> bool {
+        self.adapter.session_backed()
     }
 }
 
@@ -527,6 +612,9 @@ fn profile_adapter_list(
     }
     if cx.type_synced("extensions", profile) {
         list.extend(extensions::adapter(cx, profile));
+    }
+    if cx.type_synced("boosts", profile) {
+        list.push(boosts::adapter(cx, profile));
     }
     list
 }

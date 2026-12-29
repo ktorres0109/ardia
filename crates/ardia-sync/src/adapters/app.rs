@@ -49,6 +49,33 @@ fn enabled_links(cx: &CycleContext) -> Vec<(ProfileId, ProfileLink)> {
         .collect()
 }
 
+fn defer_skipped_profiles(
+    cx: &CycleContext,
+    applied: &[(ProfileId, ProfileLink)],
+    keys_of: impl Fn(&str) -> Vec<String>,
+    changed: &IndexSet<String>,
+    records: &ApplyRecords,
+) {
+    let applied: HashSet<&str> = applied
+        .iter()
+        .map(|(_, link)| link.sync_id.as_str())
+        .collect();
+    let state = cx.view.state();
+    let doc = cx.doc.lock();
+    for (id, link) in &doc.profiles {
+        if applied.contains(link.sync_id.as_str())
+            || !state.profiles.contains_key(&ProfileId::new(id.as_str()))
+        {
+            continue;
+        }
+        for key in keys_of(&link.sync_id) {
+            if changed.contains(&key) {
+                records.defer(&key);
+            }
+        }
+    }
+}
+
 fn with_shared_owners(
     cx: &CycleContext,
     shown: Vec<(ProfileId, ProfileLink)>,
@@ -58,7 +85,7 @@ fn with_shared_owners(
     let shown_ids: HashSet<ProfileId> = shown.iter().map(|(id, _)| id.clone()).collect();
     let mut out = shown.clone();
     for (id, _) in &shown {
-        let Some(owner) = state.profiles.get(id).and_then(|p| p.data_id.clone()) else {
+        let Some(owner) = state.profiles.get(id).and_then(shared_data) else {
             continue;
         };
         let owner_id = ProfileId::new(owner.as_str());
@@ -75,6 +102,11 @@ fn with_shared_owners(
         }
     }
     out
+}
+
+/// mine: a space in its own container shares an engine, not data, so other devices never hear that it shares.
+pub(crate) fn shared_data(profile: &std::sync::Arc<ardia_state::profiles::Profile>) -> Option<String> {
+    profile.data_id.clone().filter(|_| profile.own_container.is_none())
 }
 
 pub struct DeviceAdapter {
@@ -126,9 +158,25 @@ impl DeviceAdapter {
     }
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 impl Adapter for DeviceAdapter {
     fn prefix(&self) -> &str {
         DEVICE
+    }
+
+    fn extracts_only_from(&self) -> Option<u64> {
+        if self.retired || !self.removed.is_empty() {
+            return None;
+        }
+        Some(fnv1a_64(canonical(&self.record).as_bytes()))
     }
 
     fn extract(&mut self, _cx: &ExtractContext) -> Option<Extraction> {
@@ -188,7 +236,7 @@ impl Adapter for SharedDataAdapter {
             let owner = state
                 .profiles
                 .get(&ProfileId::new(id.as_str()))
-                .and_then(|p| p.data_id.clone());
+                .and_then(shared_data);
             let Some(owner) = owner else { continue };
             if !synced(id)
                 || owner == *id
@@ -243,7 +291,7 @@ impl Adapter for ProfilesAdapter {
             let Some(profile) = state.profiles.get(&id) else {
                 continue;
             };
-            let shares_synced = profile.data_id.as_ref().is_some_and(|owner| {
+            let shares_synced = shared_data(profile).as_ref().is_some_and(|owner| {
                 *owner != *id.as_str()
                     && all.contains_key(owner)
                     && state.profiles.contains_key(&ProfileId::new(owner.as_str()))
@@ -278,7 +326,15 @@ impl Adapter for ProfilesAdapter {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        for (id, link) in with_shared_owners(&self.cx, enabled_links(&self.cx)) {
+        let applied = with_shared_owners(&self.cx, enabled_links(&self.cx));
+        defer_skipped_profiles(
+            &self.cx,
+            &applied,
+            |sync_id| vec![format!("{PROFILE}{sync_id}")],
+            changed,
+            records,
+        );
+        for (id, link) in applied {
             let key = format!("{PROFILE}{}", link.sync_id);
             let Some(record) = profile_record(visible.get(&key)) else {
                 continue;
@@ -397,10 +453,23 @@ impl Adapter for ProfileThemesAdapter {
         &mut self,
         visible: &IndexMap<String, Value>,
         changed: &IndexSet<String>,
-        _records: &ApplyRecords,
+        records: &ApplyRecords,
     ) -> bool {
         let mut ok = true;
-        for (id, link) in enabled_links(&self.cx) {
+        let applied = enabled_links(&self.cx);
+        defer_skipped_profiles(
+            &self.cx,
+            &applied,
+            |sync_id| {
+                vec![
+                    format!("{PROFILE_THEME}{sync_id}"),
+                    theme_angle_key(sync_id),
+                ]
+            },
+            changed,
+            records,
+        );
+        for (id, link) in applied {
             let key = format!("{PROFILE_THEME}{}", link.sync_id);
             let angle_key = theme_angle_key(&link.sync_id);
             if !changed.contains(&key) && !changed.contains(&angle_key) {
@@ -501,12 +570,20 @@ impl Adapter for ProfileFlagAdapter {
         &mut self,
         visible: &IndexMap<String, Value>,
         changed: &IndexSet<String>,
-        _records: &ApplyRecords,
+        records: &ApplyRecords,
     ) -> bool {
         let mut ok = true;
         let prefix = self.prefix().to_owned();
         let mut patches: HashMap<ProfileId, bool> = HashMap::new();
-        for (id, link) in enabled_links(&self.cx) {
+        let applied = enabled_links(&self.cx);
+        defer_skipped_profiles(
+            &self.cx,
+            &applied,
+            |sync_id| vec![format!("{prefix}{sync_id}")],
+            changed,
+            records,
+        );
+        for (id, link) in applied {
             let key = format!("{prefix}{}", link.sync_id);
             if !changed.contains(&key) {
                 continue;

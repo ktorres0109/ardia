@@ -5,7 +5,6 @@ use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, GroupPatch, NewTab, Outcome, PageUpdate};
 use ardia_state::model::{Orientation, PageKind, TabPage, TabPin};
 use ardia_state::pin_share::holder_of_page;
-use ardia_state::settings::SettingsPatch;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::WindowKind;
 use ardia_state::{GroupId, ProfileId, TabId, WindowId};
@@ -26,13 +25,6 @@ impl Folder {
 
 fn site(name: &str) -> String {
     format!("https://{name}.example/")
-}
-
-fn share(w: &mut World, on: bool) {
-    w.act(Action::UpdateSettings {
-        patch: SettingsPatch::new().set("shareTabsAcrossWindows", on),
-        from_sync: false,
-    });
 }
 
 fn window_at(w: &mut World, url: &str, profile: Option<ProfileId>) -> WindowId {
@@ -128,7 +120,7 @@ fn folder(count: usize, shared: bool) -> (World, Folder) {
         }
         all.push(b);
     }
-    share(&mut w, shared);
+    w.set_setting("shareTabsAcrossWindows", shared);
     let b = all[1].clone();
     if !shared {
         w.open_tab(&b, &site("one"));
@@ -270,6 +262,41 @@ fn once_per_window_and_one_page(w: &World, windows: &[WindowId]) {
             .filter(|t| t.page.has_page())
             .map(|t| t.pin_key()),
     );
+}
+
+fn pinned_rows(w: &World, win: &WindowId, key: &str) -> Vec<TabId> {
+    rows_of(w, win, key)
+        .into_iter()
+        .filter(|id| w.state.in_pinned_container(id.as_str()))
+        .collect()
+}
+
+#[test]
+fn clicking_a_pin_never_gives_its_place_to_a_regular_tab_with_the_same_key() {
+    for (loose_at, clicked_at) in (0..3).flat_map(|a| (0..3).map(move |b| (a, b))) {
+        let (mut w, made) = folder(3, true);
+        let key = w.state.tabs[&made.two].pin_key().to_owned();
+        for win in &made.all {
+            for id in pinned_rows(&w, win, &key) {
+                tab_mut(&mut w, &id).page = asleep_with(&format!("restore:{id}"));
+            }
+        }
+        let loose = w.open_tab(&made.all[loose_at], &site("loose"));
+        let tab = tab_mut(&mut w, &loose);
+        tab.pin_key = Some(key.clone());
+        tab.url = site("two");
+        tab.page = TabPage::loaded_at(&site("two"));
+        assert!(!w.state.in_pinned_container(loose.as_str()));
+        let clicked = pinned_rows(&w, &made.all[clicked_at], &key).remove(0);
+        w.act(Action::ActivateTab { tab: clicked });
+        check_invariants(&w.state);
+        let at = format!("regular tab in window {loose_at}, pin clicked in {clicked_at}");
+        for win in &made.all {
+            assert_eq!(pinned_rows(&w, win, &key).len(), 1, "{at}: {win}");
+        }
+        assert!(w.state.tabs.contains_key(&loose), "{at}");
+        assert!(!w.state.in_pinned_container(loose.as_str()), "{at}");
+    }
 }
 
 #[test]
@@ -415,7 +442,7 @@ fn shared_ungroup_keeps_the_split_once_in_the_window_it_was_ungrouped_from() {
 fn split_only_folder(extra: Option<&str>) -> (World, WindowId, WindowId, String) {
     let mut w = World::new();
     let a = window_at(&mut w, &site("one"), None);
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let b = window_at(&mut w, &site("two"), None);
     if let Some(extra) = extra {
         bg_tab(&mut w, &b, &site(extra));
@@ -463,7 +490,7 @@ fn check_top_app_splits(orientations: &[Orientation], require_live_page: bool, u
     for name in ["two", "app"] {
         bg_tab(&mut w, &a, &site(name));
     }
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let mut all = vec![a.clone()];
     all.extend((0..orientations.len()).map(|n| window_at(&mut w, &site(&format!("w{n}")), None)));
     let b = all[1].clone();
@@ -558,7 +585,7 @@ fn shared_ungroup_keeps_pending_restores_across_windows_and_regular_family_tabs(
     let mut w = World::new();
     let a = window_at(&mut w, &site("one"), None);
     let two = bg_tab(&mut w, &a, &site("two"));
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let b = window_at(&mut w, &site("b"), None);
     let first = row_of(&w, &a, &site("one"));
     let group = group_tabs(&mut w, vec![first, two], "", true);
@@ -594,7 +621,7 @@ fn unshared_or_single_window_folder_ungroup_counts_nothing() {
 
     let mut w = World::new();
     let a = w.open();
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let tabs = vec![w.open_tab(&a, &site("one")), w.open_tab(&a, &site("two"))];
     let group = group_tabs(&mut w, tabs, "", true);
     assert!(w.act(Action::Ungroup { group }).counts.is_empty());
@@ -647,7 +674,7 @@ fn generated_layout(seed: u32) -> (World, GroupId, String, Option<WindowId>) {
             });
         }
     }
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let here = r.pick(&all);
     let take = 2 + r.below(2);
     let members: Vec<TabId> = w

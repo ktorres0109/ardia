@@ -26,7 +26,7 @@ const filterCss = (t, host) => {
 // Small helper styles (labels, badges) are not themes: a site matching only these still gets dark mode.
 const UTIL = /^(Shinigami Eyes|Indie Wiki Buddy)\b/;
 // the user's hand-tuned styles (a local folder apply by default; the Catppuccin recolors are opt-in.
-const OWN = /^Cubit /;
+const OWN = /^Ardia /;
 // Visited results stay purple on search engines (site themes paint every link the same color).
 const VISITED = [
   [/(^|\.)search\.brave\.com$/, ".snippet a:visited, .snippet a:visited *, #results a:visited, #results a:visited *"],
@@ -130,11 +130,14 @@ const nativeClass = (host) => (nativeFor(host) || {}).cls || "";
 const SITE_DEFAULTS = { "sheets.google.com": "filter", "slides.google.com": "filter" };
 const siteMode = (c, host) => { for (let h = host; h; h = h.slice(h.indexOf(".") + 1 || h.length)) if (c.sites[h]) return c.sites[h]; return SITE_DEFAULTS[host] || "auto"; };
 const web = (url) => /^https?:/.test(url || "");
+const isDay = (date) => date.getHours() >= 10 && date.getHours() < 19;
+const chosen = (c, host) => { for (let h = host; h; h = h.slice(h.indexOf(".") + 1 || h.length)) if (c.sites[h]) return c.sites[h] !== "auto"; return false; };
+const flipped = (c, host, day) => day ? (chosen(c, host) && siteMode(c, host) !== "off" ? "auto" : "dark") : siteMode(c, host) === "off" ? "auto" : "off";
 
 // What a frame gets: "theme", "dark", "filter" or "none". The setting is the top site's; the theme is the frame's own.
 function plan(c, top, url) {
   const set = siteMode(c, hostOf(top)), all = matching(url), themes = all.filter((s) => !UTIL.test(s.n));
-  if (!c.enabled || set === "off") return { kind: "none", set, all, themes: [] };
+  if (!c.enabled || set === "off" || (isDay(new Date()) && !chosen(c, hostOf(top)) && !(c.docsPaper === "dark" && isDocs(top)))) return { kind: "none", set, all, themes: [] };
   if (set === "filter") return { kind: "filter", set, all, themes: [] };
   // Docs "dark page": invert the whole tab. Under Dark Reader Docs draws its text light, so inverting only the page
   // canvas gave dark text on a dark page (checked in his Zen 2026-11-25).
@@ -171,7 +174,7 @@ async function apply(tabId, frameId, url) {
   for (const code of codes) await browser.tabs.insertCSS(tabId, { code, frameId, runAt: "document_start", cssOrigin: "author" }).catch(() => {});
 }
 
-const mark = (tabId, kind) => browser.tabs.executeScript(tabId, { code: `document.documentElement && (document.documentElement.dataset.cubitTheme = ${JSON.stringify(kind)})`, runAt: "document_start" }).catch(() => {});
+const mark = (tabId, kind) => browser.tabs.executeScript(tabId, { code: `document.documentElement && (document.documentElement.dataset.ardiaTheme = ${JSON.stringify(kind)})`, runAt: "document_start" }).catch(() => {});
 
 async function refresh(tabId) {
   await clear(tabId);
@@ -183,6 +186,8 @@ async function refresh(tabId) {
   browser.tabs.sendMessage(tabId, { type: "zt-refresh" }).catch(() => {}); // every frame's dark.js asks for its config again
 }
 const refreshAll = async (only) => { for (const t of await browser.tabs.query({})) if (web(t.url) && (!only || only(t))) refresh(t.id); };
+let wasDay = isDay(new Date());
+setInterval(() => { if (isDay(new Date()) !== wasDay) { wasDay = !wasDay; refreshAll(); } }, 30000);
 
 browser.webNavigation.onCommitted.addListener((d) => {
   if (d.frameId === 0) { topUrl.set(d.tabId, d.url); nativeDark.delete(d.tabId); clear(d.tabId).then(() => apply(d.tabId, 0, d.url)); }
@@ -262,7 +267,7 @@ browser.commands.onCommand.addListener(async (c) => {
   if (c !== "toggle_site") return;
   const [t] = await browser.tabs.query({ active: true, currentWindow: true });
   if (!t || !web(t.url)) return;
-  setSite(hostOf(t.url), siteMode(await cfg(), hostOf(t.url)) === "off" ? "auto" : "off");
+  setSite(hostOf(t.url), flipped(await cfg(), hostOf(t.url), isDay(new Date())));
 });
 
 // One-time move from the old lists: off -> "off", simple (plain dark on a themed site) -> "dark".

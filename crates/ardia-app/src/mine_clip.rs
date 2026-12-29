@@ -146,7 +146,7 @@ fn image_name(url: &str, kind: &str, taken: &mut HashSet<String>) -> String {
     name
 }
 
-/// Points each "cubit-img:N" at its saved file, or back at its address if it could not be saved.
+/// Points each "ardia-img:N" at its saved file, or back at its address if it could not be saved.
 fn place_images(markdown: &str, images: &[(String, Option<Vec<u8>>)]) -> (String, Vec<(String, Vec<u8>)>, usize) {
     let (mut text, mut files, mut failed, mut taken) = (markdown.to_owned(), Vec::new(), 0, HashSet::new());
     for (i, (url, bytes)) in images.iter().enumerate() {
@@ -162,14 +162,14 @@ fn place_images(markdown: &str, images: &[(String, Option<Vec<u8>>)]) -> (String
                 url.replace(' ', "%20").replace('(', "%28").replace(')', "%29")
             }
         };
-        text = text.replace(&format!("](cubit-img:{i})"), &format!("]({target})"));
+        text = text.replace(&format!("](ardia-img:{i})"), &format!("]({target})"));
     }
     (text, files, failed)
 }
 
 fn save_zip(title: &str, markdown: &str, files: &[(String, Vec<u8>)]) -> Option<String> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let work = std::env::temp_dir().join(format!("cubit-clip-{}-{nanos}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("ardia-clip-{}-{nanos}", std::process::id()));
     let target = free_path(&downloads()?, &stem(title), "zip");
     let written = (|| {
         std::fs::create_dir_all(work.join("images")).ok()?;
@@ -198,7 +198,7 @@ async fn all_fetched(
         let params = json!({ "expression": expression, "contextId": world, "awaitPromise": wait });
         engine.devtools_call(tab, "Runtime.evaluate", Some(params), HOLD_DEADLINE)
     };
-    let hold = run("new Promise((done) => { globalThis.cubitDone = done; })", true);
+    let hold = run("new Promise((done) => { globalThis.ardiaDone = done; })", true);
     let work = async {
         let mut images = Vec::new();
         // shortcut: images load one at a time, load several at once if big galleries feel slow
@@ -206,7 +206,7 @@ async fn all_fetched(
             let bytes = if i < MAX_IMAGES { fetched(engine, tab, frame, &url).await } else { None };
             images.push((url, bytes));
         }
-        let _ = run("globalThis.cubitDone?.()", false).await;
+        let _ = run("globalThis.ardiaDone?.()", false).await;
         images
     };
     futures::future::join(hold, work).await.1
@@ -271,7 +271,7 @@ async fn clipped(engine: &dyn BrowserEngine, tab: EngineTabId, mode: &str, zip: 
         .devtools_call(
             tab,
             "Page.createIsolatedWorld",
-            Some(json!({ "frameId": frame, "worldName": crate::reader::READER_WORLD, "grantUniveralAccess": false })),
+            Some(json!({ "frameId": frame, "worldName": crate::reader::READER.name, "grantUniveralAccess": false })),
             PAGE_DEADLINE,
         )
         .await
@@ -363,7 +363,7 @@ mod tests {
             ("https://b.example/gone (1).png".to_owned(), None),
             ("https://b.example/login.png".to_owned(), Some(b"<!doctype html>".to_vec())),
         ];
-        let md = "![](cubit-img:0) ![](cubit-img:1) ![](cubit-img:2) ![](cubit-img:3) ![](cubit-img:4)";
+        let md = "![](ardia-img:0) ![](ardia-img:1) ![](ardia-img:2) ![](ardia-img:3) ![](ardia-img:4)";
         let (text, files, failed) = place_images(md, &images);
         assert_eq!(
             text,

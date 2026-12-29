@@ -1,6 +1,11 @@
 (() => {
   if (window !== top) return;
-  const KEY = "cubit-docs";
+  const KEY = "ardia-docs";
+  try {
+    const saved = localStorage.getItem("cubit-docs");
+    if (saved !== null && localStorage.getItem(KEY) === null) localStorage.setItem(KEY, saved);
+    localStorage.removeItem("cubit-docs");
+  } catch {}
   const changed = [];
   const heard = [];
   const read = () => {
@@ -39,8 +44,8 @@
   };
   globalThis.browser = {
     runtime: {
-      id: "cubit-docs",
-      getManifest: () => ({ version: "cubit" }),
+      id: "ardia-docs",
+      getManifest: () => ({ version: "ardia" }),
       onMessage: { addListener: (listen) => heard.push(listen) },
       sendMessage: async (message) => {
         if (message?.type === "asd:shortcuts") return [{ name: "panic", shortcut: "Alt+Shift+X" }];
@@ -60,10 +65,10 @@
       } catch {}
     }
   };
-  document.addEventListener("cubit-docs-toggle", () => local.set({ enabled: read().enabled === false }));
-  document.addEventListener("cubit-docs-panic", () => tell("asd:panic"));
+  document.addEventListener("ardia-docs-toggle", () => local.set({ enabled: read().enabled === false }));
+  document.addEventListener("ardia-docs-panic", () => tell("asd:panic"));
   const style = document.createElement("style");
-  style.dataset.cubitDocs = "";
-  style.textContent = window.__cubitDocsCss || "";
+  style.dataset.ardiaDocs = "";
+  style.textContent = window.__ardiaDocsCss || "";
   (document.head || document.documentElement).append(style);
 })();

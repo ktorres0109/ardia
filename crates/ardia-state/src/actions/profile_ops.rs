@@ -1,5 +1,7 @@
 use super::*;
 
+mod data_to_delete;
+
 impl Tx<'_> {
     pub(super) fn create_profile(
         &mut self,
@@ -30,6 +32,15 @@ impl Tx<'_> {
         });
         let mut profile = Profile::new(id.clone(), name, color, self.now);
         profile.icon = icon;
+        if self.s.spaces_share_engine() {
+            // mine: a new space shares Personal's extensions from the start, with sign-ins of its own.
+            profile.data_id = Some(crate::ids::DEFAULT_PROFILE_ID.to_owned());
+            profile.own_container = Some(crate::ids::ContainerId::new(id.as_str()));
+            let tree = Arc::new(BookmarkTree::new(id.as_str(), self.now));
+            Arc::make_mut(&mut self.s.bookmarks).insert(id.to_string(), tree);
+            // So that it is saved: a missing one is taken for lost.
+            self.out.changes.note(Topics::BOOKMARKS, false);
+        }
         Arc::make_mut(&mut self.s.profiles).insert(id.clone(), Arc::new(profile));
         Arc::make_mut(&mut self.s.profile_order).push(id.clone());
         self.out.changes.note(Topics::PROFILES, false);
@@ -138,14 +149,10 @@ impl Tx<'_> {
         } else {
             ProfileId::new(&self.s.settings.default_profile_id)
         };
-        let showing: Vec<Arc<BrowserWindow>> = self
-            .s
-            .windows
-            .values()
-            .filter(|w| w.profile_id == *id)
-            .cloned()
-            .collect();
-        for w in showing {
+        let windows: Vec<WindowId> = self.s.windows.keys().cloned().collect();
+        for window in windows {
+            let showing = self.s.windows.get(&window).filter(|w| w.profile_id == *id);
+            let Some(w) = showing.cloned() else { continue };
             if !w.kind.has_tabs() {
                 if let Some(w) = self.window_mut(&w.id) {
                     w.profile_id = fallback.clone();
@@ -198,8 +205,17 @@ impl Tx<'_> {
                 .collect();
             self.set_groups(kept);
         }
+        let library = self.s.webkit_store(id);
+        let library_left = !order.iter().any(|p| self.s.webkit_store(p) == library);
+        let old_folder = self.note_data_to_delete(id);
+        let boosts_key = self.s.boosts_key(id);
+        let boosts_left = !order.iter().any(|p| self.s.boosts_key(p) == boosts_key);
         Arc::make_mut(&mut self.s.profiles).shift_remove(id);
         self.s.profile_order = Arc::new(order);
+        if boosts_left && self.s.boosts.lists().any(|(key, _)| key == boosts_key) {
+            Arc::make_mut(&mut self.s.boosts).forget(&boosts_key);
+            self.out.changes.note(Topics::BOOSTS, false);
+        }
         let stale: Vec<WindowId> = self
             .s
             .windows
@@ -219,7 +235,13 @@ impl Tx<'_> {
         if engine_left && !persisted.orphaned_profile_data.contains(&engine) {
             persisted.orphaned_profile_data.push(engine.clone());
         }
-        if engine_left {
+        if let Some(left) = old_folder
+            && !persisted.orphaned_profile_data.contains(&left)
+        {
+            persisted.orphaned_profile_data.push(left);
+        }
+        if library_left {
+            let engine = library;
             Arc::make_mut(&mut self.s.history).shift_remove(&engine);
             Arc::make_mut(&mut self.s.bookmarks).shift_remove(&engine);
             let looks = self.s.orphaned_folder_looks(&engine);
@@ -310,10 +332,6 @@ impl Tx<'_> {
         }
         self.update_settings(&SettingsPatch::new().set("mutedSites", sites), false);
         Ok(())
-    }
-
-    pub(super) fn update_settings(&mut self, patch: &SettingsPatch, from_sync: bool) {
-        self.write_settings(patch, from_sync, false);
     }
 
     pub(super) fn write_settings(
@@ -471,6 +489,7 @@ impl Tx<'_> {
             .data_id
             .clone()
             .unwrap_or_else(|| source.id.as_str().to_owned());
+        let own_container = source.own_container.clone();
         if id == with {
             return Ok(());
         }
@@ -480,6 +499,7 @@ impl Tx<'_> {
             .map(Arc::make_mut)
             .ok_or_else(|| ActionError::NoProfile(id.to_string()))?;
         profile.data_id = Some(data_id);
+        profile.own_container = own_container;
         self.out.changes.note(Topics::PROFILES, false);
         push_unique(&mut self.out.changes.profiles, id);
         Ok(())

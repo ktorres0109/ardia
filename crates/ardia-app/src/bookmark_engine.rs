@@ -1094,6 +1094,10 @@ impl BookmarkSync {
 static READ: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 const LOOK_PROBES_PER_TURN: usize = 64;
 
+fn lost_bookmarks_note(data_dir: &std::path::Path, store: &str) -> std::path::PathBuf {
+    crate::mine_space_history::file_of(data_dir, store).with_extension("bookmarks-lost")
+}
+
 pub fn engine_read(engine: &str) -> bool {
     READ.lock()
         .as_ref()
@@ -1989,7 +1993,7 @@ async fn run_off_main<T: Send + 'static>(
     let slot = Arc::new(Mutex::new(Some(job)));
     let worker_slot = Arc::clone(&slot);
     let started =
-        crate::counted::thread_under("ardia-bookmarks", crate::counted::token(), move || {
+        crate::counted::utility_under("ardia-bookmarks", crate::counted::token(), move || {
             if let Some(work) = worker_slot.lock().take() {
                 let out = work();
                 let _ = tx.send(out);
@@ -2831,12 +2835,41 @@ impl AppCoordinator {
     }
 
     pub(crate) fn engine_bookmarks_read(&self, engine: &str) -> bool {
+        // mine: a space in its own container has no bookmarks in the engine; the app's are all there is.
+        if self.store.read(|s| s.own_container_of_store(engine).is_some()) {
+            return true;
+        }
         self.bridge
             .lock()
             .bookmark_sync
             .engines
             .get(engine)
             .is_some_and(|e| e.shadow.is_some())
+    }
+
+    /// A space whose saved bookmarks are gone starts empty, but sync never hears of it: it would delete them elsewhere.
+    /// shortcut: that space stays out of bookmark sync, build a safe restore if this ever happens for real.
+    fn note_missing_bookmarks(&self, store: &str) {
+        let Some(dir) = self.config().data_dir.clone() else {
+            return;
+        };
+        if crate::mine_spaces::no_bookmarks_note(&dir, store).exists() {
+            return;
+        }
+        log::error!("{store}'s saved bookmarks are missing, so they are no longer synced");
+        if let Err(problem) = std::fs::write(lost_bookmarks_note(&dir, store), "") {
+            log::error!("that wasn't noted: {problem}");
+        }
+        self.bridge.lock().mine_history.lost_bookmarks.insert(store.to_owned(), true);
+    }
+
+    /// Whether what the app has is a space's real bookmarks, so sync may act on it.
+    pub(crate) fn own_bookmarks_sound(&self, store: &str) -> bool {
+        let dir = self.config().data_dir.clone();
+        let mut bridge = self.bridge.lock();
+        let lost = (bridge.mine_history.lost_bookmarks.entry(store.to_owned()))
+            .or_insert_with(|| dir.is_some_and(|dir| lost_bookmarks_note(&dir, store).exists()));
+        !*lost
     }
 
     pub(crate) fn load_engine_bookmarks(&self) {
@@ -2849,6 +2882,24 @@ impl AppCoordinator {
                 continue;
             }
             let engine = state.engine_profile(profile);
+            let store = state.webkit_store(profile);
+            if store != engine {
+                let first = self.bridge.lock().mine_history.bookmarks_seen.insert(store.clone());
+                let there = state.bookmarks.contains_key(&store);
+                if there
+                    && first
+                    && let Some(dir) = &self.config().data_dir
+                {
+                    // Saved by now, so finding none another time means they were lost.
+                    let _ = std::fs::remove_file(crate::mine_spaces::no_bookmarks_note(dir, &store));
+                }
+                if !there {
+                    self.note_missing_bookmarks(&store);
+                    let empty = BookmarkTree::new(&store, ardia_state::store::now_ms());
+                    (self.store).replace_bookmarks_if_current(&store, None, Arc::new(empty));
+                }
+                continue;
+            }
             let start = {
                 let mut bridge = self.bridge.lock();
                 let entry = bridge
@@ -2868,13 +2919,12 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn engine_bookmarks_changed(&self, event: &ardia_engine::ServiceEvent) {
+    pub(crate) fn refresh_engine_bookmarks(&self, event: Option<&ardia_engine::ServiceEvent>) {
         if self.is_shutting_down() {
             return;
         }
-        let canonical = crate::reconcile::chromium_profile_folder(
-            crate::history_sync::event_profile_folder(event),
-        );
+        let folder = crate::reconcile::chromium_profile_folder;
+        let canonical = event.map(|e| folder(crate::history_sync::event_profile_folder(e)));
         let engines: Vec<String> = {
             let mut bridge = self.bridge.lock();
             bridge
@@ -2883,7 +2933,7 @@ impl AppCoordinator {
                 .iter_mut()
                 .filter(|(key, entry)| {
                     (entry.shadow.is_some() || entry.started || entry.busy)
-                        && crate::reconcile::chromium_profile_folder(key) == canonical
+                        && canonical.as_ref().is_none_or(|name| folder(key) == *name)
                 })
                 .map(|(key, entry)| {
                     entry.clear_failures();
@@ -4238,12 +4288,12 @@ mod tests {
     }
 
     fn chrome_changed(app: &AppCoordinator) {
-        app.engine_bookmarks_changed(&ardia_engine::ServiceEvent {
+        app.refresh_engine_bookmarks(Some(&ardia_engine::ServiceEvent {
             topic: "bookmarks.changed".into(),
             profile: Some("/mock/Default".into()),
             off_the_record: false,
             payload: json!({ "profile": "/mock/Default" }),
-        });
+        }));
     }
 
     fn add_at(
@@ -4379,15 +4429,15 @@ mod tests {
         }
     }
 
-    fn cached(
-        bar: &[&str],
-        other: &[&str],
-        mut nodes: Vec<BookmarkNode>,
-        now: i64,
-    ) -> BookmarkTree {
+    fn cached(bar: &[&str], other: &[&str], nodes: Vec<BookmarkNode>, now: i64) -> BookmarkTree {
         let (bar_id, other_id) = roots_for("");
-        nodes.insert(0, folder_node(&other_id, None, "Other Bookmarks", other, 1));
-        nodes.insert(0, folder_node(&bar_id, None, "Bookmarks Bar", bar, 1));
+        let nodes = [
+            folder_node(&bar_id, None, "Bookmarks Bar", bar, 1),
+            folder_node(&other_id, None, "Other Bookmarks", other, 1),
+        ]
+        .into_iter()
+        .chain(nodes)
+        .collect();
         BookmarkTree::from_nodes("", nodes, now)
     }
 

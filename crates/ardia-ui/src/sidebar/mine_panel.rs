@@ -2,13 +2,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
+use ardia_state::commands::Command;
 use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::{Action, BrowserState, ProfileId, TabId, WindowId};
 use ardia_theme::layout::sidebar;
 use gpui::{
     AnyElement, App, ElementId, Entity, FontWeight, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, Styled, Subscription, Window, div, img, prelude::*,
+    ParentElement, RenderOnce, ScrollDelta, ScrollEvent, ScrollPhase, SharedString, Styled, Subscription,
+    Window, div, img, prelude::*,
 };
 
 use crate::host::{HostCommand, UiHost};
@@ -19,53 +22,103 @@ use crate::pages::links::{OpenMode, open_mode_for, open_url};
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::tooltip;
 use crate::primitives::favicon::{Favicon, favicon_of, render_favicon, resolve_favicon};
+use crate::primitives::hover_fill::pressed_scale;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, SubmitKind, TextInput};
-use crate::primitives::tokens::type_size;
+use crate::primitives::tokens::{Curve, Tween, duration, press_scale, type_size};
 use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 use crate::scale::px;
+use crate::swipe_pager::{START_DISTANCE, START_DOMINANCE};
 use crate::window::chrome::Chrome;
 
 pub const MINE_PANEL: bool = !cfg!(test);
 pub const RAIL: f32 = 80.0;
 pub const WIDTH: f32 = 380.0;
+const RAIL_BUTTON: f32 = 56.0;
+const RAIL_GAP: f32 = 4.0;
+/// How far a list travels as it arrives.
+const TRAVEL: f32 = 10.0;
+const FIELD: f32 = 28.0;
 const ROW: f32 = 44.0;
 const HEADER: f32 = 30.0;
 const ART: f32 = 18.0;
+const RISE: f32 = 60.0;
+const PULL: f32 = 160.0;
+const COMMIT: f32 = 0.35;
+const FLICK: f32 = 8.0;
 const RECENT: usize = 300;
 const ELSEWHERE: usize = 5;
+
+const PAGE_TOOLS: &[Command] = &[
+    Command::ToggleReader,
+    Command::ListenToPage,
+    Command::CaptureFullPage,
+    Command::Capture,
+    Command::CopyPageAsMarkdown,
+    Command::CopyMlaCitation,
+    Command::AllowCopyPaste,
+    Command::ForgetSiteWhenClosed,
+    Command::KeepSiteInSpace,
+];
+
+const BROWSER_TOOLS: &[Command] = &[
+    Command::SearchTabs,
+    Command::OpenSplitPane,
+    Command::CleanUpTabs,
+    Command::CloseDuplicateTabs,
+    Command::ShowScreenTime,
+    Command::KeyboardShortcuts,
+];
+
+fn tool_icon(command: Command) -> Icon {
+    let symbol = match command {
+        Command::StatsOverlay => Some("chart.bar"),
+        Command::CopyMlaCitation => Some("quote.bubble.fill"),
+        Command::CopyTranscript => Some("text.justify"),
+        Command::OpenSplitPane => Some("rectangle.split.2x1"),
+        Command::ShowScreenTime => Some("clock"),
+        _ => command.spec().symbol,
+    };
+    symbol.and_then(Icon::from_symbol).unwrap_or(Icon::Wrench)
+}
+
+#[cfg(test)]
+pub(crate) fn tools_without_an_icon() -> Vec<Command> {
+    let media = [Command::VideoEnhance, Command::SoundEq, Command::StatsOverlay, Command::CopyTranscript];
+    (media.iter().chain(PAGE_TOOLS).chain(BROWSER_TOOLS))
+        .copied()
+        .filter(|command| tool_icon(*command) == Icon::Wrench)
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     Spaces,
     Downloads,
-    Media,
-    Saved,
-    Bookmarks,
+    Archive,
     History,
     Routing,
+    Tools,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 6] = [
         Section::Spaces,
         Section::Downloads,
-        Section::Media,
-        Section::Saved,
-        Section::Bookmarks,
+        Section::Archive,
         Section::History,
         Section::Routing,
+        Section::Tools,
     ];
 
     fn title(self) -> &'static str {
         match self {
             Section::Spaces => "Spaces",
             Section::Downloads => "Downloads",
-            Section::Media => "Media",
-            Section::Saved => "Saved",
-            Section::Bookmarks => "Bookmarks",
+            Section::Archive => "Archive",
             Section::History => "History",
             Section::Routing => "Routing",
+            Section::Tools => "Tools",
         }
     }
 
@@ -73,18 +126,16 @@ impl Section {
         match self {
             Section::Spaces => Icon::Tabs,
             Section::Downloads => Icon::ArrowDownCircle,
-            Section::Media => Icon::Photo,
-            Section::Saved => Icon::Books,
-            Section::Bookmarks => Icon::Bookmark,
+            Section::Archive => Icon::Archivebox,
             Section::History => Icon::History,
             Section::Routing => Icon::SwapHorizontal,
+            Section::Tools => Icon::Wrench,
         }
     }
 
     fn filters(self) -> &'static [&'static str] {
         match self {
             Section::Downloads => &["All", "Docs", "Images", "Media", "Other"],
-            Section::Saved => &["All", "Unread", "Videos", "Papers"],
             Section::History => &["All", "Today", "Closed Tabs"],
             _ => &[],
         }
@@ -94,19 +145,16 @@ impl Section {
         match self {
             Section::Spaces => "No open tabs",
             Section::Downloads => "Files you download appear here",
-            Section::Media => "Playing tabs and media files appear here",
-            Section::Saved => "Save a page for later with ⌃⌘S",
-            Section::Bookmarks => "No bookmarks in this space",
+            Section::Archive => "Tabs you archive or leave unused land here",
             Section::History => "Pages you visit appear here",
             Section::Routing => "No link rules yet",
+            Section::Tools => "No tools for this page",
         }
     }
 
     fn full_page(self) -> Option<&'static str> {
         match self {
             Section::Downloads => Some("ardia://downloads"),
-            Section::Saved => Some("ardia://library"),
-            Section::Bookmarks => Some("ardia://bookmarks"),
             Section::History => Some("ardia://history"),
             _ => None,
         }
@@ -121,6 +169,13 @@ struct Open {
     cursor: usize,
     focus: bool,
     pressed: Option<InputEvent>,
+    slide: Tween,
+    drag: Option<f32>,
+    /// Where the rail's highlight is, in sections from the top.
+    rail: Tween,
+    /// The list arriving after a switch, and which way it comes from.
+    arrive: Tween,
+    from: f32,
 }
 
 struct Search {
@@ -141,6 +196,11 @@ fn with_panel<T>(window: &str, work: impl FnOnce(&mut Open) -> T) -> T {
             cursor: 0,
             focus: false,
             pressed: None,
+            slide: Tween::at(0.0),
+            drag: None,
+            rail: Tween::at(0.0),
+            arrive: Tween::at(1.0),
+            from: 0.0,
         }))
     })
 }
@@ -155,6 +215,7 @@ pub fn forget_window(window: &str) {
 
 pub fn toggle(window: &str, section: Option<Section>) {
     with_panel(window, |open| {
+        open.drag = None;
         let same = section.is_none_or(|section| section == open.section);
         if open.shown && same {
             open.shown = false;
@@ -164,9 +225,29 @@ pub fn toggle(window: &str, section: Option<Section>) {
     });
 }
 
+fn place(section: Section) -> f32 {
+    Section::ALL.iter().position(|&one| one == section).unwrap_or(0) as f32
+}
+
+fn arrive(open: &mut Open, from: f32, now: Instant) {
+    open.from = from;
+    open.arrive.jump(0.0);
+    open.arrive.retarget(1.0, duration::slow(), Curve::Enter, now);
+}
+
 fn show(open: &mut Open, section: Section) {
+    let now = crate::sidebar::motion_clock::now();
     if open.section != section {
         open.filter = 0;
+        if open.shown {
+            arrive(open, (place(section) - place(open.section)).signum(), now);
+        }
+    }
+    if open.shown {
+        open.rail.retarget(place(section), duration::slow(), Curve::Move, now);
+    } else {
+        open.rail.jump(place(section));
+        open.arrive.jump(1.0);
     }
     *open = Open {
         shown: true,
@@ -177,12 +258,204 @@ fn show(open: &mut Open, section: Section) {
     };
 }
 
-pub fn width(window: &str, sidebar: f32, available: f32) -> f32 {
-    if is_open(window) {
-        sidebar.max(WIDTH.min(available * 0.6))
+fn open_width(sidebar: f32, available: f32) -> f32 {
+    sidebar.max(WIDTH.min(available * 0.6))
+}
+
+/// The sidebar's width right now: it glides between the tabs' width and the panel's.
+pub fn width(window: &str, sidebar: f32, available: f32, now: Instant, still: bool) -> f32 {
+    let shown = PANELS.with(|all| {
+        let mut all = all.borrow_mut();
+        let Some(open) = all.get_mut(window) else {
+            return 0.0;
+        };
+        let target = if open.shown { 1.0 } else { 0.0 };
+        if let Some(drag) = open.drag {
+            open.slide.jump(drag);
+        } else if still {
+            open.slide.jump(target);
+        } else {
+            let (time, curve) = if target > 0.0 {
+                (duration::long(), Curve::Enter)
+            } else {
+                (duration::slow(), Curve::Move)
+            };
+            open.slide.retarget(target, time, curve, now);
+        }
+        open.slide.value(now)
+    });
+    sidebar + (open_width(sidebar, available) - sidebar) * shown
+}
+
+pub fn sliding(window: &str, now: Instant) -> bool {
+    MINE_PANEL && PANELS.with(|all| all.borrow().get(window).is_some_and(|open| open.drag.is_some() || open.slide.running(now)))
+}
+
+/// Anything in the panel still on its way, its width included.
+pub fn moving(window: &str, now: Instant) -> bool {
+    MINE_PANEL
+        && PANELS.with(|all| {
+            all.borrow().get(window).is_some_and(|open| {
+                open.slide.running(now) || open.rail.running(now) || open.arrive.running(now)
+            })
+        })
+}
+
+/// How much of the panel shows over the tabs, 0 to 1.
+pub fn shown(window: &str) -> f32 {
+    with_panel(window, |open| open.slide.value(crate::sidebar::motion_clock::now()))
+}
+
+/// How visible the tabs and the panel are: one leaves before the other comes, so their text never overlaps.
+pub fn fades(shown: f32) -> (f32, f32) {
+    const HANDOVER: f32 = 0.35;
+    (
+        (1.0 - shown / HANDOVER).clamp(0.0, 1.0),
+        ((shown - HANDOVER) / (1.0 - HANDOVER)).clamp(0.0, 1.0),
+    )
+}
+
+fn list_key(window: &str, section: Section, filter: usize) -> SharedString {
+    SharedString::from(format!("mine-panel:{window}:{}:{filter}", section.title()))
+}
+
+#[derive(Clone, Copy, Default)]
+struct Swipe {
+    dx: f32,
+    dy: f32,
+    last: f32,
+    from_open: bool,
+    at_edge: bool,
+    claimed: Option<bool>,
+}
+
+thread_local! {
+    static SWIPES: RefCell<HashMap<String, Swipe>> = RefCell::new(HashMap::new());
+}
+
+fn claims(swipe: &Swipe) -> Option<bool> {
+    let (across, along) = (swipe.dx.abs(), swipe.dy.abs());
+    (across + along >= START_DISTANCE).then(|| {
+        swipe.at_edge && along > across * START_DOMINANCE && (swipe.dy > 0.0) == swipe.from_open
+    })
+}
+
+fn progress(swipe: &Swipe) -> f32 {
+    (f32::from(swipe.from_open) - swipe.dy / PULL).clamp(0.0, 1.0)
+}
+
+fn lands_open(swipe: &Swipe) -> bool {
+    if swipe.last.abs() > FLICK {
+        swipe.last < 0.0
+    } else if swipe.from_open {
+        progress(swipe) > 1.0 - COMMIT
     } else {
-        sidebar
+        progress(swipe) > COMMIT
     }
+}
+
+fn at_edge(window: &str, profile: &ProfileId, from_open: bool) -> bool {
+    let handle = if from_open {
+        let (section, filter) = with_panel(window, |open| (open.section, open.filter));
+        virtual_list::owned_scroll_handle(list_key(window, section, filter), window)
+    } else {
+        crate::sidebar::scroll_edge::handle(&format!("{window}:{profile}"))
+    };
+    let gone = -f32::from(handle.offset().y);
+    if from_open {
+        gone <= 0.5
+    } else {
+        gone >= f32::from(handle.max_offset().y) - 0.5
+    }
+}
+
+fn release(window: &str, open_after: bool, progress: f32) {
+    with_panel(window, |open| {
+        open.drag = None;
+        open.slide.jump(progress);
+        if open_after && !open.shown {
+            show(open, open.section);
+        } else {
+            open.shown = open_after;
+        }
+    });
+}
+
+fn follow_swipe(window: &str, profile: &ProfileId, event: &ScrollEvent) -> bool {
+    let mut swipe = SWIPES.with(|all| all.borrow().get(window).copied()).unwrap_or_default();
+    let (dx, dy) = match event.delta {
+        ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+        ScrollDelta::Lines(_) => return false,
+    };
+    let taken = match event.gesture_phase {
+        ScrollPhase::None => event.momentum_phase != ScrollPhase::None && swipe.claimed == Some(true),
+        ScrollPhase::MayBegin => false,
+        ScrollPhase::Began => {
+            let from_open = is_open(window);
+            with_panel(window, |open| open.drag = None);
+            swipe = Swipe {
+                dx,
+                dy,
+                from_open,
+                at_edge: at_edge(window, profile, from_open),
+                ..Swipe::default()
+            };
+            false
+        }
+        ScrollPhase::Ended | ScrollPhase::Cancelled => {
+            if swipe.claimed == Some(true) && with_panel(window, |open| open.drag.is_some()) {
+                let open_after = if event.gesture_phase == ScrollPhase::Cancelled {
+                    swipe.from_open
+                } else {
+                    lands_open(&swipe)
+                };
+                release(window, open_after, progress(&swipe));
+            }
+            false
+        }
+        _ => {
+            swipe.dx += dx;
+            swipe.dy += dy;
+            swipe.last = dy;
+            swipe.claimed = swipe.claimed.or_else(|| claims(&swipe));
+            let mine = swipe.claimed == Some(true);
+            if mine {
+                with_panel(window, |open| open.drag = Some(progress(&swipe)));
+            }
+            mine
+        }
+    };
+    SWIPES.with(|all| all.borrow_mut().insert(window.to_owned(), swipe));
+    taken
+}
+
+pub fn swipes(c: &Chrome) -> AnyElement {
+    let window_key = c.window.id.as_str().to_owned();
+    let profile = c.window.profile_id.clone();
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            gpui::canvas(
+                |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                move |_, hitbox, window, _| {
+                    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                        let lets_go = matches!(event.gesture_phase, ScrollPhase::Ended | ScrollPhase::Cancelled);
+                        if phase.capture()
+                            && (lets_go || hitbox.should_handle_scroll(window))
+                            && follow_swipe(&window_key, &profile, event)
+                        {
+                            cx.stop_propagation();
+                            window.refresh();
+                        } else if phase.capture() && lets_go {
+                            window.refresh();
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -248,10 +521,13 @@ struct Panel {
     emit: Emit,
     p: Palette,
     header: f32,
+    wide: f32,
+    shown: f32,
 }
 
 pub fn panel(c: &Chrome) -> Option<AnyElement> {
-    if !is_open(c.window.id.as_str()) {
+    let key = c.window.id.as_str();
+    if !is_open(key) && !sliding(key, crate::sidebar::motion_clock::now()) {
         return None;
     }
     let ink = c.ink();
@@ -265,6 +541,8 @@ pub fn panel(c: &Chrome) -> Option<AnyElement> {
             emit: c.emit.clone(),
             p: *ink.p,
             header: c.layout.header,
+            wide: open_width(c.layout.sidebar_width, c.layout.width),
+            shown: shown(key),
         }
         .into_any_element(),
     )
@@ -422,18 +700,15 @@ impl Panel {
         out
     }
 
-    fn downloads(&self, query: &str, filter: usize, media: bool) -> Vec<Item> {
+    fn downloads(&self, query: &str, filter: usize) -> Vec<Item> {
         let all = crate::pages::downloads::shown_downloads(&self.state, &self.window).items;
         let (here, gone): (Vec<_>, Vec<_>) = all
             .iter()
             .filter(|d| matches_query(query, &[&d.filename, &d.url]))
-            .filter(|d| {
-                let kind = file_kind(&d.filename);
-                if media { kind == 2 || kind == 3 } else { filter == 0 || filter == kind }
-            })
+            .filter(|d| filter == 0 || filter == file_kind(&d.filename))
             .partition(|d| crate::pages::downloads::file_exists(d));
         let mut out: Vec<Item> = here.iter().map(|d| Item::Row(Box::new(self.file_row(d)))).collect();
-        if !media && !gone.is_empty() {
+        if !gone.is_empty() {
             let ids: Vec<String> = gone.iter().map(|d| d.id.to_string()).collect();
             let clear = self.msg(Msg::Stores(
                 ids.into_iter().map(|id| Action::RemoveDownload { id }).collect(),
@@ -452,25 +727,73 @@ impl Panel {
         out
     }
 
-    fn media(&self, query: &str) -> Vec<Item> {
-        let mut out: Vec<Item> = Vec::new();
-        let playing: Vec<Item> = self
+    fn tool_state(&self, command: Command) -> String {
+        let on = match command {
+            Command::ForgetSiteWhenClosed => self.host.forgets_site(&self.tab),
+            Command::AllowCopyPaste => self.host.unlocks_site(&self.tab),
+            Command::KeepSiteInSpace => match self.host.site_home(&self.tab) {
+                Some(space) => return format!("On · opens in {space}"),
+                None => false,
+            },
+            _ => false,
+        };
+        if on { "On".to_owned() } else { String::new() }
+    }
+
+    fn tools(&self, query: &str) -> Vec<Item> {
+        let url = self
             .state
-            .tabs
-            .values()
-            .filter(|tab| tab.live.audible && !tab.profile_id.is_incognito())
-            .filter(|tab| tab.profile_id == self.profile || !self.state.mine_space_hidden(&tab.profile_id))
-            .filter(|tab| matches_query(query, &[&tab.display_title(), &tab.url]))
-            .map(|tab| Item::Row(Box::new(self.tab_row(tab))))
-            .collect();
-        if !playing.is_empty() {
-            out.push(Item::Header("Playing Now".into()));
-            out.extend(playing);
+            .tab(self.tab.as_str())
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let mut groups: Vec<(&str, Vec<Command>)> = Vec::new();
+        if crate::site::model::site_origin(&url).is_some() {
+            let mut media = vec![Command::VideoEnhance, Command::SoundEq, Command::StatsOverlay];
+            if crate::site::controls::is_youtube_video(&url) {
+                media.push(Command::CopyTranscript);
+            }
+            groups.push(("Video and Sound", media));
+            groups.push(("This Page", PAGE_TOOLS.to_vec()));
         }
-        let files = self.downloads(query, 0, true);
-        if !files.is_empty() {
-            out.push(Item::Header("Downloaded".into()));
-            out.extend(files);
+        groups.push(("Browser", BROWSER_TOOLS.to_vec()));
+        let mut out = Vec::new();
+        for (header, commands) in groups {
+            let rows: Vec<Item> = commands
+                .into_iter()
+                .filter_map(|command| {
+                    let spec = command.spec();
+                    let title = match command {
+                        Command::VideoEnhance => "Sharper Video".to_owned(),
+                        Command::SoundEq => "Sound".to_owned(),
+                        Command::StatsOverlay => "Video Stats".to_owned(),
+                        Command::ToggleReader => "Reading Mode".to_owned(),
+                        Command::ListenToPage => "Listen".to_owned(),
+                        _ => spec.command_bar_title(None),
+                    };
+                    matches_query(query, &[&title]).then(|| {
+                        let send = self.msg(Msg::command(command.id()));
+                        let window = self.window.as_str().to_owned();
+                        let run: Act = Rc::new(move |at, cx| {
+                            with_panel(&window, |open| open.shown = false);
+                            send(at, cx);
+                        });
+                        Item::Row(Box::new(Row {
+                            art: Art::Glyph(
+                                tool_icon(command),
+                            ),
+                            title,
+                            detail: self.tool_state(command),
+                            current: false,
+                            run: Run::Do(run),
+                            tools: Vec::new(),
+                        }))
+                    })
+                })
+                .collect();
+            if !rows.is_empty() {
+                out.push(Item::Header(header.into()));
+                out.extend(rows);
+            }
         }
         out
     }
@@ -490,68 +813,86 @@ impl Panel {
         out
     }
 
-    fn saved(&self, query: &str, filter: usize) -> Vec<Item> {
-        use crate::pages::library::{Filter, shown};
-        let filter = [Filter::All, Filter::Unread, Filter::Videos, Filter::Papers][filter.min(3)];
-        let items = shown(&self.host.library_items(), filter, query);
-        self.grouped(
-            &items,
-            |item| item.saved_ms,
-            |item| {
-                let (read, remove) = (item.url.clone(), item.url.clone());
-                let mut tools = vec![Tool {
-                    icon: Icon::XMark,
-                    tip: "Remove",
-                    run: self.act(move |host| host.library_remove(remove.clone())),
-                }];
-                if !item.read {
-                    tools.insert(
-                        0,
-                        Tool {
-                            icon: Icon::Check,
-                            tip: "Mark as Read",
-                            run: self.act(move |host| host.library_mark_read(read.clone())),
-                        },
-                    );
-                }
-                Row {
-                    art: self.site(&item.url, None),
-                    title: if item.title.trim().is_empty() { item.url.clone() } else { item.title.clone() },
-                    detail: format!("{}{}", if item.read { "" } else { "Unread · " }, site_label(&item.url)),
-                    current: false,
-                    run: Run::Page(item.url.clone()),
-                    tools,
-                }
-            },
-        )
+    fn reopens(&self, entry: &ardia_state::closed::ClosedTab, said: String) -> Row {
+        let (url, title) = (&entry.tab.url, &entry.tab.title);
+        Row {
+            art: self.site(url, entry.tab.favicon.as_deref()),
+            title: if title.is_empty() { url.clone() } else { title.clone() },
+            detail: format!("{said} · {}", site_label(url)),
+            current: false,
+            run: Run::Do(self.msg(Msg::Store(Action::RestoreClosed {
+                id: entry.id.clone(),
+                window: Some(self.window.clone()),
+            }))),
+            tools: Vec::new(),
+        }
     }
 
-    fn bookmarks(&self, query: &str) -> Vec<Item> {
-        let Some(tree) = self.state.bookmarks_of(&self.profile) else {
-            return Vec::new();
+    /// Tabs put away after sitting unused, and pages archived by hand; closed tabs belong to History.
+    fn archive(&self, query: &str) -> Vec<Item> {
+        let mut found: Vec<(i64, Row)> = self
+            .state
+            .closed
+            .cleaned_tabs
+            .iter()
+            .filter(|entry| entry.tab.profile_id == self.profile)
+            .filter(|entry| {
+                let url = &entry.tab.url;
+                !url.is_empty()
+                    && !ardia_state::tabs::is_new_tab_url(url)
+                    && !ardia_state::new_tab_extensions::is_extension_new_tab(url)
+            })
+            .filter(|entry| matches_query(query, &[&entry.tab.title, &entry.tab.url]))
+            .map(|entry| (entry.closed_at, self.reopens(entry, "Auto-archived".to_owned())))
+            .collect();
+        let saved = crate::pages::library::shown(
+            &self.host.library_items(),
+            crate::pages::library::Filter::All,
+            query,
+        );
+        let here = |item: &&crate::pages::library::LibraryItem| {
+            item.space.is_empty() || item.space == self.profile.as_str()
         };
-        let mut out = Vec::new();
-        let mut folder = None;
-        for node in tree.nodes() {
-            let ardia_state::bookmarks::BookmarkNode::Url { title, url, favicon, parent_id, .. } = node else {
-                continue;
-            };
-            if !matches_query(query, &[title, url]) {
-                continue;
-            }
-            if folder != Some(parent_id) {
-                folder = Some(parent_id);
-                let name = tree.get(parent_id.as_str()).map_or("Bookmarks", |node| node.label());
-                out.push(Item::Header(name.to_owned()));
-            }
-            out.push(Item::Row(Box::new(Row {
-                art: self.site(url, favicon.as_deref()),
-                title: if title.is_empty() { url.clone() } else { title.clone() },
-                detail: host_label(url),
+        found.extend(saved.iter().filter(here).map(|item| {
+            let remove = item.url.clone();
+            let row = Row {
+                art: self.site(&item.url, None),
+                title: if item.title.trim().is_empty() { item.url.clone() } else { item.title.clone() },
+                detail: format!("Archived by you · {}", site_label(&item.url)),
                 current: false,
-                run: Run::Page(url.clone()),
+                run: Run::Page(item.url.clone()),
+                tools: vec![Tool {
+                    icon: Icon::XMark,
+                    tip: "Remove from Archive",
+                    run: self.act(move |host| host.library_remove(remove.clone())),
+                }],
+            };
+            (item.saved_ms, row)
+        }));
+        found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let today = day_start(ardia_state::store::now_ms());
+        let mut out = Vec::new();
+        let archivable = self.state.tab(self.tab.as_str()).is_some_and(|tab| {
+            !tab.profile_id.is_incognito() && (tab.url.starts_with("https://") || tab.url.starts_with("http://"))
+        });
+        if query.is_empty() && archivable {
+            out.push(Item::Row(Box::new(Row {
+                art: Art::Glyph(Icon::Plus),
+                title: "Archive This Tab".into(),
+                detail: "Keeps it here for later · ⌃⌘S".into(),
+                current: false,
+                run: Run::Do(self.msg(Msg::command("saveForLater"))),
                 tools: Vec::new(),
             })));
+        }
+        let mut last = "";
+        for (at, row) in found {
+            let label = crate::pages::library::day_label(at, today);
+            if label != last {
+                out.push(Item::Header(label.into()));
+                last = label;
+            }
+            out.push(Item::Row(Box::new(row)));
         }
         out
     }
@@ -561,21 +902,12 @@ impl Panel {
             .closed
             .tabs
             .iter()
-            .filter(|closed| !closed.tab.url.is_empty())
+            .rev()
+            .filter(|closed| closed.tab.profile_id == self.profile && !closed.tab.url.is_empty())
             .filter(|closed| matches_query(query, &[&closed.tab.title, &closed.tab.url]))
             .map(|closed| {
-                let label = &closed.tab.title;
-                Item::Row(Box::new(Row {
-                    art: self.site(&closed.tab.url, closed.tab.favicon.as_deref()),
-                    title: if label.is_empty() { closed.tab.url.clone() } else { label.clone() },
-                    detail: format!("Closed {} · {}", time_label(closed.closed_at), site_label(&closed.tab.url)),
-                    current: false,
-                    run: Run::Do(self.msg(Msg::Store(Action::RestoreClosed {
-                        id: closed.id.clone(),
-                        window: Some(self.window.clone()),
-                    }))),
-                    tools: Vec::new(),
-                }))
+                let said = format!("Closed {}", time_label(closed.closed_at));
+                Item::Row(Box::new(self.reopens(closed, said)))
             })
             .collect()
     }
@@ -735,12 +1067,11 @@ impl Panel {
     fn list(&self, section: Section, query: &str, filter: usize) -> Vec<Item> {
         match section {
             Section::Spaces => self.spaces(query),
-            Section::Downloads => self.downloads(query, filter, false),
-            Section::Media => self.media(query),
-            Section::Saved => self.saved(query, filter),
-            Section::Bookmarks => self.bookmarks(query),
+            Section::Downloads => self.downloads(query, filter),
+            Section::Archive => self.archive(query),
             Section::History => self.history(query, filter),
             Section::Routing => self.routing(query),
+            Section::Tools => self.tools(query),
         }
     }
 
@@ -750,7 +1081,7 @@ impl Panel {
             return out;
         }
         for section in Section::ALL {
-            if section == open.section || section == Section::Media {
+            if section == open.section {
                 continue;
             }
             let rows = self
@@ -785,7 +1116,7 @@ impl Panel {
         }
     }
 
-    fn rail(&self, current: Section) -> AnyElement {
+    fn rail(&self, current: Section, at: f32) -> AnyElement {
         let p = self.p;
         let key = self.window.as_str().to_owned();
         let close = key.clone();
@@ -799,14 +1130,22 @@ impl Panel {
             .child(crate::sidebar::header::window_drag(
                 div().flex_none().w_full().h(px(self.header.max(38.0))),
             ))
-            .child(
+            .child(div().flex_1().min_h_0().flex().flex_col().justify_center().child(
                 div()
-                    .flex_1()
-                    .min_h_0()
+                    .relative()
                     .flex()
                     .flex_col()
-                    .justify_center()
-                    .gap(px(4.))
+                    .gap(px(RAIL_GAP))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(at * (RAIL_BUTTON + RAIL_GAP)))
+                            .w(px(68.))
+                            .h(px(RAIL_BUTTON))
+                            .rounded(px(10.))
+                            .bg(p.tab_selected),
+                    )
                     .children(Section::ALL.iter().map(|&section| {
                         let on = section == current;
                         let key = key.clone();
@@ -815,16 +1154,16 @@ impl Panel {
                             .debug_selector(move || format!("mine-rail-{}", section.title()))
                             .a11y_button(section.title())
                             .w(px(68.))
-                            .h(px(56.))
-                            .flex_shrink(1.0)
+                            .h(px(RAIL_BUTTON))
+                            .flex_none()
                             .flex()
                             .flex_col()
                             .items_center()
                             .justify_center()
                             .gap(px(5.))
                             .rounded(px(10.))
-                            .when(on, |this| this.bg(p.tab_selected))
                             .when(!on, |this| this.hover(move |style| style.bg(p.tab_hover)))
+                            .active(|style| pressed_scale(style, press_scale::ICON))
                             .child(icon(section.icon(), 19., if on { p.accent } else { p.text }))
                             .child(
                                 div()
@@ -839,7 +1178,7 @@ impl Panel {
                                 window.refresh();
                             })
                     })),
-            )
+            ))
             .child(
                 div()
                     .id("mine-panel-back")
@@ -893,6 +1232,7 @@ impl Panel {
             .cursor_pointer()
             .when(lit, |this| this.bg(p.tab_selected))
             .when(!lit, |this| this.hover(move |style| style.bg(p.tab_hover)))
+            .active(|style| pressed_scale(style, press_scale::CONTROL))
             .on_click(move |event, window, cx| {
                 let keys = event.modifiers();
                 let held = crate::keybindings::primary_held(&keys);
@@ -921,13 +1261,15 @@ impl Panel {
                             .text_color(p.text)
                             .child(SharedString::from(row.title.clone())),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(type_size::small()))
-                            .text_color(p.text_secondary)
-                            .child(SharedString::from(row.detail.clone())),
-                    ),
+                    .when(!row.detail.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .truncate()
+                                .text_size(px(type_size::small()))
+                                .text_color(p.text_secondary)
+                                .child(SharedString::from(row.detail.clone())),
+                        )
+                    }),
             )
             .children(row.tools.iter().enumerate().map(|(n, tool)| {
                 let run = Rc::clone(&tool.run);
@@ -984,6 +1326,9 @@ impl Panel {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, _| {
                             with_panel(&key, |open| {
+                                if open.filter != at {
+                                    arrive(open, 0.0, crate::sidebar::motion_clock::now());
+                                }
                                 open.filter = at;
                                 open.cursor = 0;
                             });
@@ -1052,7 +1397,9 @@ impl RenderOnce for Panel {
             .map(|(at, _)| at)
             .collect();
         let cursor = picks.get(open.cursor.min(picks.len().saturating_sub(1))).copied();
-        let chosen = cursor.and_then(|at| match &items[at] {
+        // Return runs only a row that is lit; an empty search lights none.
+        let lit = cursor.filter(|_| open.cursor > 0 || !query.is_empty());
+        let chosen = lit.and_then(|at| match &items[at] {
             Item::Row(row) => Some(self.runner(&row.run)),
             Item::Header(_) => None,
         });
@@ -1064,9 +1411,8 @@ impl RenderOnce for Panel {
             };
             window.defer(cx, move |window, cx| run(mode, window, cx));
         }
-        let list_key = SharedString::from(format!("mine-panel:{key}:{}:{}", open.section.title(), open.filter));
+        let list_key = list_key(&key, open.section, open.filter);
         let handle = virtual_list::owned_scroll_handle(list_key.clone(), &key);
-        let lit = cursor.filter(|_| open.cursor > 0 || !query.is_empty());
         let body = if items.is_empty() {
             div()
                 .flex_1()
@@ -1127,13 +1473,19 @@ impl RenderOnce for Panel {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, _| open_url(&host, &at, &tab, url, OpenMode::Foreground))
         });
+        let now = crate::sidebar::motion_clock::now();
+        let arrived = open.arrive.value(now);
         div()
             .id("mine-panel")
             .debug_selector(|| "mine-panel".into())
-            .size_full()
+            .h_full()
+            .w(px(self.wide))
+            .relative()
+            .top(px((1.0 - self.shown) * RISE))
+            .opacity(fades(self.shown).1)
             .flex()
             .text_color(p.text)
-            .child(self.rail(open.section))
+            .child(self.rail(open.section, open.rail.value(now)))
             .child(
                 div()
                     .flex_1()
@@ -1142,10 +1494,11 @@ impl RenderOnce for Panel {
                     .flex()
                     .flex_col()
                     .pr(px(sidebar::INSET))
-                    .pt(px(10.))
+                    .pt(px(ardia_theme::layout::lights::ARC_CENTER[1] - FIELD / 2.0))
                     .child(
                         div()
                             .flex_none()
+                            .pl(px(10.))
                             .pb(px(8.))
                             .flex()
                             .items_center()
@@ -1156,7 +1509,7 @@ impl RenderOnce for Panel {
                                     .debug_selector(|| "mine-panel-field".into())
                                     .flex_1()
                                     .min_w_0()
-                                    .h(px(32.))
+                                    .h(px(FIELD))
                                     .px(px(10.))
                                     .rounded(px(9.))
                                     .bg(p.pinned_resting)
@@ -1170,8 +1523,18 @@ impl RenderOnce for Panel {
                             )
                             .children(full),
                     )
-                    .children(self.chips(open))
-                    .child(body),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .relative()
+                            .top(px(open.from * TRAVEL * (1.0 - arrived)))
+                            .opacity(arrived)
+                            .children(self.chips(open))
+                            .child(body),
+                    ),
             )
     }
 }
@@ -1186,15 +1549,70 @@ mod tests {
         toggle("w", Some(Section::History));
         assert_eq!(state("w"), (true, Section::History));
         with_panel("w", |open| open.filter = 2);
-        toggle("w", Some(Section::Saved));
-        assert_eq!(state("w"), (true, Section::Saved), "another section switches, it does not close");
+        toggle("w", Some(Section::Archive));
+        assert_eq!(state("w"), (true, Section::Archive), "another section switches, it does not close");
         assert_eq!(with_panel("w", |open| open.filter), 0);
-        toggle("w", Some(Section::Saved));
-        assert_eq!(state("w"), (false, Section::Saved));
+        toggle("w", Some(Section::Archive));
+        assert_eq!(state("w"), (false, Section::Archive));
         toggle("w", None);
-        assert_eq!(state("w"), (true, Section::Saved));
+        assert_eq!(state("w"), (true, Section::Archive));
         forget_window("w");
         assert_eq!(state("w"), (false, Section::Spaces));
+    }
+
+    #[test]
+    fn mine_the_sidebar_glides_to_the_panel_and_back() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let at = |ms: u64| width("glide", 200., 1400., start + Duration::from_millis(ms), false);
+        assert_eq!(at(0), 200.);
+        with_panel("glide", |open| open.shown = true);
+        assert_eq!(at(0), 200.);
+        let middle = at(60);
+        assert!(middle > 200. && middle < WIDTH, "{middle}");
+        assert_eq!(at(5000), WIDTH);
+        with_panel("glide", |open| open.shown = false);
+        assert_eq!(at(5000), WIDTH);
+        assert_eq!(at(9000), 200.);
+        assert_eq!(width("never opened", 200., 1400., start, false), 200.);
+        forget_window("glide");
+    }
+
+    #[test]
+    fn mine_tabs_and_panel_never_show_through_each_other() {
+        assert_eq!((fades(0.0), fades(1.0)), ((1.0, 0.0), (0.0, 1.0)));
+        for step in 0..=100 {
+            let (tabs, panel) = fades(step as f32 / 100.0);
+            assert!(tabs == 0.0 || panel == 0.0, "{step}");
+        }
+    }
+
+    #[test]
+    fn mine_the_rail_highlight_travels_and_the_list_arrives_from_its_side() {
+        toggle("rail", Some(Section::Spaces));
+        assert!(!with_panel("rail", |open| open.rail.started.is_some()), "opening does not travel");
+        toggle("rail", Some(Section::Archive));
+        let open = with_panel("rail", |open| *open);
+        assert_eq!((open.rail.from, open.rail.to, open.from), (0.0, 2.0, 1.0));
+        assert_eq!((open.arrive.from, open.arrive.to), (0.0, 1.0));
+        toggle("rail", Some(Section::Downloads));
+        assert_eq!(with_panel("rail", |open| open.from), -1.0);
+        forget_window("rail");
+    }
+
+    #[test]
+    fn mine_only_a_vertical_swipe_from_the_end_of_a_list_moves_the_library() {
+        let up = Swipe { dy: -40.0, at_edge: true, ..Swipe::default() };
+        assert_eq!(claims(&up), Some(true));
+        assert_eq!(claims(&Swipe { at_edge: false, ..up }), Some(false), "a list mid scroll keeps it");
+        assert_eq!(claims(&Swipe { dx: 40.0, ..up }), Some(false), "sideways switches spaces");
+        assert_eq!(claims(&Swipe { from_open: true, ..up }), Some(false), "open only closes downward");
+        assert_eq!(claims(&Swipe { dy: -1.0, ..up }), None);
+        assert!(!lands_open(&up), "a short slow pull settles back");
+        assert!(lands_open(&Swipe { dy: -80.0, ..up }));
+        assert!(lands_open(&Swipe { last: -12.0, ..up }), "a flick opens");
+        let down = Swipe { dy: 80.0, from_open: true, ..up };
+        assert!(!lands_open(&down));
     }
 
     #[test]

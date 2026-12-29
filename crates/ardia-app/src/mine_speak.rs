@@ -1,4 +1,4 @@
-//! mine: Listen. Kokoro (Bella) on this Mac through the speech server in ~/cubit-support/listen-voice; no text leaves the machine.
+//! mine: Listen. Kokoro (Bella) on this Mac through the speech server in ~/ardia-support/listen-voice; no text leaves the machine.
 //! assets/reader/speak.js plays the audio and highlights words; this makes it.
 
 use std::io::Write as _;
@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const SERVER: &str = "http://127.0.0.1:18457";
-const LABEL: &str = "com.cubit.listen";
+const LABEL: &str = "com.ardia.listen";
 const VOICE: &str = "af_bella";
 
 pub fn player() -> &'static str {
@@ -44,9 +44,9 @@ fn ensure_server() -> bool {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return false;
     };
-    let kokoro = home.join("projects/cubit-support/listen-voice");
+    let kokoro = home.join("projects/ardia-support/listen-voice");
     let python = kokoro.join(".venv/bin/python");
-    let logs = home.join("projects/cubit-support/logs");
+    let logs = home.join("projects/ardia-support/logs");
     if !python.exists() || std::fs::create_dir_all(&logs).is_err() {
         return false;
     }
@@ -84,7 +84,7 @@ pub fn voice(text: &str, speed: f64) -> Option<Vec<u8>> {
     if !ensure_server() {
         return None;
     }
-    let file = crate::mine_kit::temp_file("cubit-listen", "mp3");
+    let file = crate::mine_kit::temp_file("ardia-listen", "mp3");
     let made = synthesize(text, speed.clamp(0.5, 2.0), &file);
     let audio = made.then(|| std::fs::read(&file).ok()).flatten();
     let _ = std::fs::remove_file(&file);
@@ -108,6 +108,6 @@ mod tests {
     #[test]
     fn mine_listen_calls_one_player_method() {
         let script = call("need()");
-        assert!(script.contains("await listen.need()") && script.contains("cubit.listen"));
+        assert!(script.contains("await listen.need()") && script.contains("ardia.listen"));
     }
 }

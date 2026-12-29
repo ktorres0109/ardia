@@ -5,7 +5,7 @@ use ardia_state::ids::RuleId;
 use ardia_state::ProfileId;
 
 pub fn app_rule_id(host: &str) -> RuleId {
-    RuleId::new(format!("cubit-app-{host}"))
+    RuleId::new(format!("ardia-app-{host}"))
 }
 
 pub fn remembered(config: &AirTrafficConfig, host: &str, profile: &ProfileId) -> Option<AirTrafficConfig> {

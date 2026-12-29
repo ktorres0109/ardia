@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install a Chrome Web Store extension once for every profile.
 
-extall.py <store id>...   register, then quit and reopen Cubit
+extall.py <store id>...   register, then quit and reopen Ardia
 extall.py --enable        switch the registered ones on in every profile
 """
 import json, pathlib, re, subprocess, sys, time
@@ -41,6 +41,6 @@ elif sys.argv[1:] and all(map(valid, sys.argv[1:])):
     FOLDER.mkdir(parents=True, exist_ok=True)
     for extension_id in sys.argv[1:]:
         (FOLDER / f"{extension_id}.json").write_text(STORE)
-    print("Quit and reopen Cubit, then run: extall.py --enable")
+    print("Quit and reopen Ardia, then run: extall.py --enable")
 else:
     raise SystemExit(__doc__)

@@ -1,17 +1,9 @@
 use crate::common::{World, check_invariants};
 use ardia_state::actions::Action;
 use ardia_state::model::PageKind;
-use ardia_state::settings::SettingsPatch;
 use ardia_state::tab_share::{open_tabs_by_use, shared_view, tabs_handed_over};
 use ardia_state::windows::WindowKind;
 use ardia_state::{GroupId, TabId, WindowId};
-
-fn share(w: &mut World, on: bool) {
-    w.act(Action::UpdateSettings {
-        patch: SettingsPatch::new().set("shareTabsAcrossWindows", on),
-        from_sync: false,
-    });
-}
 
 fn listed(w: &World, win: &WindowId) -> Vec<String> {
     w.order(win)
@@ -33,7 +25,7 @@ fn a_tab_opened_in_one_window_is_listed_in_every_window() {
     let mut w = World::new();
     let a = w.open();
     let b = w.open();
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let page = w.open_tab(&a, "page.com");
     assert_eq!(listed(&w, &b), ["https://page.com"]);
     let copy = copy_of(&w, &b, "https://page.com").unwrap();
@@ -68,10 +60,10 @@ fn turning_sharing_on_merges_the_lists_and_off_keeps_one_of_each() {
     let b = w.open();
     w.open_tab(&a, "one.com");
     w.open_tab(&b, "two.com");
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     assert_eq!(listed(&w, &a), ["https://one.com", "https://two.com"]);
     assert_eq!(listed(&w, &b), ["https://one.com", "https://two.com"]);
-    share(&mut w, false);
+    w.set_setting("shareTabsAcrossWindows", false);
     let total = listed(&w, &a).len() + listed(&w, &b).len();
     assert_eq!(total, 2, "each shared tab survives once");
     assert!(
@@ -106,7 +98,7 @@ fn closing_a_window_hands_its_tabs_to_the_next_window() {
             })
             .window
             .unwrap();
-        share(&mut w, on);
+        w.set_setting("shareTabsAcrossWindows", on);
         assert_eq!(tabs_handed_over(&w.state, &a).len(), usize::from(on));
         w.act(Action::CloseWindow { window: a.clone() });
         assert!(!w.state.windows.contains_key(&a));
@@ -124,7 +116,7 @@ fn search_and_start_rows_list_a_shared_tab_once() {
     let mut w = World::new();
     let a = w.open();
     let b = w.open();
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let page = w.open_tab(&a, "page.com");
     let profile = w.state.windows[&b].profile_id.clone();
     let rows: Vec<String> = open_tabs_by_use(&w.state, &profile, &b)
@@ -150,7 +142,7 @@ fn splitting_a_shared_copy_pulls_the_live_page_into_the_split() {
     let mut w = World::new();
     let a = w.open();
     let b = w.open();
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let page = w.open_tab(&a, "page.com");
     let other = w.open_tab(&b, "other.com");
     let copy = copy_of(&w, &b, "https://page.com").unwrap();
@@ -177,7 +169,7 @@ fn clearing_a_window_keeps_the_shared_copy_of_a_tab_that_plays_sound_in_another_
     let a = w.open();
     let song = w.open_tab(&a, "https://music.com/");
     w.open_tab(&a, "https://other.com/");
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let b = w.open();
     let copy = w
         .order(&b)
@@ -211,7 +203,7 @@ fn shared_unpinned_tab_page_updates_propagate_to_frozen_mirror() {
     let mut w = World::new();
     let a = w.open();
     let b = w.open();
-    share(&mut w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let page = w.open_tab(&a, "page.com");
     let copy = copy_of(&w, &b, "https://page.com").expect("frozen mirror in window 2");
     assert_eq!(
@@ -238,6 +230,149 @@ fn shared_unpinned_tab_page_updates_propagate_to_frozen_mirror() {
     check_invariants(&w.state);
 }
 
+fn shared_windows(w: &mut World) -> (WindowId, WindowId, TabId) {
+    let a = w.open();
+    let b = w.open();
+    w.set_setting("shareTabsAcrossWindows", true);
+    let page = w.open_tab(&a, "page.com");
+    (a, b, page)
+}
+
+fn assert_kept_once(w: &World, windows: &[&WindowId], page: &TabId, why: &str) {
+    for win in windows {
+        assert_eq!(
+            listed(w, win),
+            ["https://page.com"],
+            "{why}: {win} lists the tab once"
+        );
+    }
+    assert!(
+        w.state.tabs.get(page).is_some_and(|t| t.page.has_page()),
+        "{why}: the live page is kept"
+    );
+    let holders = w
+        .state
+        .tabs
+        .values()
+        .filter(|t| t.url == "https://page.com" && t.page.has_page())
+        .count();
+    assert_eq!(holders, 1, "{why}: one tab holds the page");
+    check_invariants(&w.state);
+}
+
+#[test]
+fn moving_a_shared_tab_into_a_window_that_lists_its_copy_keeps_it_at_every_index() {
+    for index in 0..=4 {
+        let mut w = World::new();
+        let (a, b, page) = shared_windows(&mut w);
+        w.act(Action::MoveTab {
+            tab: page.clone(),
+            window: b.clone(),
+            index,
+        });
+        assert_kept_once(&w, &[&a, &b], &page, &format!("MoveTab at {index}"));
+    }
+}
+
+#[test]
+fn moving_a_shared_tab_with_move_tabs_keeps_it_wherever_it_lands() {
+    for before in [None, Some(0), Some(1)] {
+        let mut w = World::new();
+        let (a, b, page) = shared_windows(&mut w);
+        let before_tab = before.map(|i| w.order(&b)[i].clone());
+        w.act(Action::MoveTabs {
+            tabs: vec![page.clone()],
+            window: b.clone(),
+            before: before_tab,
+        });
+        assert_kept_once(&w, &[&a, &b], &page, &format!("MoveTabs before {before:?}"));
+    }
+}
+
+#[test]
+fn moving_a_shared_tab_into_a_freshly_opened_window_keeps_it_in_every_window() {
+    let mut w = World::new();
+    let (a, b, page) = shared_windows(&mut w);
+    let fresh = w.open();
+    w.act(Action::MoveTabs {
+        tabs: vec![page.clone()],
+        window: fresh.clone(),
+        before: None,
+    });
+    assert_kept_once(&w, &[&a, &b, &fresh], &page, "a fresh window");
+}
+
+#[test]
+fn moving_a_shared_copy_into_the_window_that_holds_its_page_keeps_the_page() {
+    for index in 0..=4 {
+        let mut w = World::new();
+        let (a, b, page) = shared_windows(&mut w);
+        let copy = copy_of(&w, &b, "https://page.com").expect("a copy in the second window");
+        assert_ne!(copy, page);
+        w.act(Action::MoveTab {
+            tab: copy,
+            window: a.clone(),
+            index,
+        });
+        assert_kept_once(&w, &[&a, &b], &page, &format!("copy moved at {index}"));
+    }
+}
+
+#[test]
+fn a_shared_tab_moved_among_other_listed_tabs_lands_where_it_was_dropped() {
+    for index in 0..=5 {
+        let mut w = World::new();
+        let (a, b, page) = shared_windows(&mut w);
+        w.open_tab(&b, "other.com");
+        w.open_tab(&b, "third.com");
+        let copy = copy_of(&w, &b, "https://page.com").expect("a copy in the second window");
+        let mut expected = w.order(&b);
+        expected.insert(index.min(expected.len()), page.clone());
+        expected.retain(|t| *t != copy);
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|id| &w.state.tabs[id])
+            .filter(|t| !t.url.is_empty())
+            .map(|t| t.url.clone())
+            .collect();
+        w.act(Action::MoveTab {
+            tab: page.clone(),
+            window: b.clone(),
+            index,
+        });
+        assert_eq!(
+            listed(&w, &b),
+            expected,
+            "{index}: the tab lands where dropped"
+        );
+        assert_eq!(listed(&w, &a), expected, "{index}: the other window agrees");
+        assert!(w.state.tabs[&page].page.has_page(), "{index}: page kept");
+        assert_eq!(w.state.tabs[&page].window_id, b);
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn moving_two_shared_tabs_together_keeps_both() {
+    let mut w = World::new();
+    let (a, b, page) = shared_windows(&mut w);
+    let second = w.open_tab(&a, "second.com");
+    w.act(Action::MoveTabs {
+        tabs: vec![page.clone(), second.clone()],
+        window: b.clone(),
+        before: None,
+    });
+    for win in [&a, &b] {
+        let mut urls = listed(&w, win);
+        urls.sort();
+        assert_eq!(urls, ["https://page.com", "https://second.com"], "{win}");
+    }
+    for tab in [&page, &second] {
+        assert!(w.state.tabs[tab].page.has_page(), "{tab} keeps its page");
+    }
+    check_invariants(&w.state);
+}
+
 struct Folders {
     outer: GroupId,
     inner: GroupId,
@@ -248,7 +383,7 @@ struct Folders {
 
 fn folders_in_two_windows(w: &mut World) -> Folders {
     let a = w.open();
-    share(w, true);
+    w.set_setting("shareTabsAcrossWindows", true);
     let outer_page = w.open_tab(&a, "outer.com");
     let inner_page = w.open_tab(&a, "inner.com");
     let blank = w

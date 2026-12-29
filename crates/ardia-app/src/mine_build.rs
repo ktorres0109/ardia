@@ -6,7 +6,7 @@ use ardia_state::windows::ToastKind;
 
 use crate::coordinator::AppCoordinator;
 
-const STAMP_FILE: &str = "cubit-build.txt";
+const STAMP_FILE: &str = "ardia-build.txt";
 const SEEN_FILE: &str = "mine-build-seen.txt";
 const TOAST_MS: i64 = 8_000;
 const RUNNING_FILE: &str = "mine-running.txt";
@@ -58,7 +58,7 @@ fn newest_crash_report(reports: &Path) -> Option<String> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let named = name.starts_with("Cubit") || name.starts_with("Ardia");
+            let named = name.starts_with("Ardia");
             let modified = entry.metadata().ok()?.modified().ok()?;
             named.then_some((modified, name))
         })
@@ -124,7 +124,7 @@ impl AppCoordinator {
         }
         let now = ardia_state::store::now_ms();
         let mut toast = ardia_ui::popovers::toast::toast(
-            format!("Cubit updated · built {stamp}"),
+            format!("Ardia updated · built {stamp}"),
             ToastKind::Info,
             None,
             now,
@@ -139,7 +139,7 @@ impl AppCoordinator {
 mod tests {
     #[test]
     fn mine_an_update_is_announced_once_per_build() {
-        let dir = std::env::temp_dir().join(format!("cubit-build-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ardia-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(super::stamp_in(&dir), None);
@@ -153,17 +153,17 @@ mod tests {
 
     #[test]
     fn mine_a_run_that_never_quit_is_logged_at_the_next_launch() {
-        let dir = std::env::temp_dir().join(format!("cubit-exits-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ardia-exits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(!super::note_launch(&dir, &dir), "first launch is clean");
         super::note_quit(&dir);
         assert!(!super::note_launch(&dir, &dir), "a quit run is clean");
-        std::fs::write(dir.join("Cubit-2026-12-13-120000.ips"), "").unwrap();
+        std::fs::write(dir.join("Ardia-2026-12-13-120000.ips"), "").unwrap();
         assert!(super::note_launch(&dir, &dir), "no quit since the last launch");
         let log = std::fs::read_to_string(dir.join(super::EXITS_FILE)).unwrap();
         assert_eq!(log.lines().filter(|line| line.ends_with(" quit")).count(), 1);
-        assert!(log.lines().last().unwrap().ends_with("Cubit-2026-12-13-120000.ips"));
+        assert!(log.lines().last().unwrap().ends_with("Ardia-2026-12-13-120000.ips"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

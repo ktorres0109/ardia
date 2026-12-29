@@ -1,5 +1,5 @@
-//! mine: a link that belongs in the small window only brings that window. Cubit's big windows stay where they are,
-//! and start in the Dock when the link is what launched Cubit.
+//! mine: a link that belongs in the small window only brings that window. Ardia's big windows stay where they are,
+//! and start in the Dock when the link is what launched Ardia.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -47,7 +47,7 @@ fn restored(state: &BrowserState) -> Vec<WindowId> {
 }
 
 impl AppCoordinator {
-    /// Call as a link arrives, before it opens. In Cubit's first seconds the link is why Cubit is starting: big windows
+    /// Call as a link arrives, before it opens. In Ardia's first seconds the link is why Ardia is starting: big windows
     /// that are up go to the Dock, and the ones still to come start there.
     pub(crate) fn mine_note_launch_link(&self, urls: &[String], source: &LinkSource) {
         if BOOTED.get().is_none_or(|at| at.elapsed() > STARTING) {
@@ -60,7 +60,7 @@ impl AppCoordinator {
         let (up, coming): (Vec<WindowId>, Vec<WindowId>) = restored(&state)
             .into_iter()
             .partition(|window| self.gpui_window(window).is_some());
-        log::info!("a small-window link started Cubit: {} big windows up, {} to come", up.len(), coming.len());
+        log::info!("a small-window link started Ardia: {} big windows up, {} to come", up.len(), coming.len());
         *TUCKED.lock().unwrap() = Some((Instant::now(), coming));
         #[cfg(target_os = "macos")]
         for native in up.iter().filter_map(|window| self.native_of_window(window)) {

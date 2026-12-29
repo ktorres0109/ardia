@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mine: one hash of everything that is compiled in. While it matches the app's cubit-rust.txt, a change to the
+# mine: one hash of everything that is compiled in. While it matches the app's ardia-rust.txt, a change to the
 # shipped scripts or extensions needs no build (`sync.sh scripts`).
 set -euo pipefail
 cd "$(dirname "$0")/../.."

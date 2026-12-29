@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the user's features in the running Cubit. Opens its own background tabs and closes them.
+"""Check the user's features in the running Ardia. Opens its own background tabs and closes them.
 
 It switches the front window through every profile and puts it back.
 """
@@ -54,7 +54,7 @@ def profiles():
             found = call("extensions.list", profile=profile["id"])
             pins[profile["name"]] = sorted(e["name"] for e in found if e["pinned"])
             on = {e["name"].split()[0] for e in found if e["enabled"]}
-            missing = {"Bitwarden", "Claude", "Grammarly:", "Knockoff"} - on
+            missing = {"Bitwarden", "Claude", "Grammarly:"} - on
             check(f"shared extensions on in {profile['name']}", not missing, ", ".join(missing))
             check(f"Top Apps not shared in {profile['name']}", profile["shareTopApps"] is False)
     finally:
@@ -68,11 +68,11 @@ def reader():
         call("run", command="toggleReader", tab=opened)
         time.sleep(3)
         names = {r.get("name") for r in buttons(opened) if r["role"] == "button"}
-        wanted = {"Table of Contents", "Colors and Width", "Summarize with Claude", "Close Reader (Esc)"}
+        wanted = {"Table of Contents", "Reader Settings", "Summarize with Claude", "Close Reader (Esc)"}
         check("reader controls", wanted <= names, ", ".join(wanted - names))
         press(opened, "Table of Contents")
         check("reader contents list", any(r.get("name") == "Construction" and r["role"] == "button" for r in buttons(opened)))
-        press(opened, "Colors and Width")
+        press(opened, "Reader Settings")
         link = lambda: next(r["box"][0] for r in buttons(opened) if r.get("name") == "Hydroelectricity")
         press(opened, "Narrow")
         narrow = link()

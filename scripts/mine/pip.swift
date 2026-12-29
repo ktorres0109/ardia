@@ -51,7 +51,7 @@ final class Preview: NSObject {
     panel.isMovableByWindowBackground = true
     panel.titlebarAppearsTransparent = true
     panel.titleVisibility = .hidden
-    panel.setFrameAutosaveName("CubitClaudePreview")
+    panel.setFrameAutosaveName("ArdiaClaudePreview")
     let content = NSView(frame: NSRect(origin: .zero, size: panel.frame.size))
     title.font = .systemFont(ofSize: 12, weight: .semibold)
     title.lineBreakMode = .byTruncatingTail

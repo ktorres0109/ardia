@@ -1,6 +1,6 @@
 //! mine: "Make App…" turns a site into a real Mac app: its own name, its iOS icon redrawn for this Mac's Dock, a
-//! running dot, and a window of its own in Cubit with the chosen space's sign-ins. The app itself is a tiny launcher
-//! (scripts/mine/app-launcher.swift) that asks Cubit for the window through cubit-app:// links.
+//! running dot, and a window of its own in Ardia with the chosen space's sign-ins. The app itself is a tiny launcher
+//! (scripts/mine/app-launcher.swift) that asks Ardia for the window through ardia-app:// links.
 //! The list is <data>/mine-apps.json; the apps go to ~/Applications.
 
 use std::collections::BTreeSet;
@@ -20,8 +20,8 @@ use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::mine_app_icon::{self as icon, Fill, IconSet, Look};
 
 const FILE: &str = "mine-apps.json";
-pub(crate) const SCHEME: &str = "cubit-app://";
-const BUNDLE_PREFIX: &str = "com.cubit.app.";
+pub(crate) const SCHEME: &str = "ardia-app://";
+const BUNDLE_PREFIX: &str = "com.ardia.app.";
 const SMALLEST_ICON: u32 = 120;
 const MAX_ICON_BYTES: usize = 8 << 20;
 
@@ -440,8 +440,8 @@ fn info_plist(app: &MadeApp, browser: &str, adaptive: bool) -> String {
         ("CFBundleVersion", "1".to_owned()),
         ("CFBundleIconFile", "AppIcon".to_owned()),
         ("LSMinimumSystemVersion", "14.0".to_owned()),
-        ("CubitAppID", app.id.clone()),
-        ("CubitBundleID", browser.to_owned()),
+        ("ArdiaAppID", app.id.clone()),
+        ("ArdiaBundleID", browser.to_owned()),
     ];
     if adaptive {
         pairs.push(("CFBundleIconName", "AppIcon".to_owned()));
@@ -462,7 +462,7 @@ fn file_name(name: &str) -> String {
 }
 
 fn is_ours(app: &Path) -> bool {
-    std::fs::read_to_string(app.join("Contents/Info.plist")).is_ok_and(|text| text.contains("CubitAppID"))
+    std::fs::read_to_string(app.join("Contents/Info.plist")).is_ok_and(|text| text.contains("ArdiaAppID"))
 }
 
 /// Where the app goes. An app somebody else made is never replaced.
@@ -479,7 +479,7 @@ fn place_for(folder: &Path, name: &str, id: &str) -> PathBuf {
 }
 
 fn write_app(app: &MadeApp, set: &IconSet, launcher: &Path, browser: &str) -> std::io::Result<()> {
-    let work = crate::mine_kit::temp_file("cubit-app", "work");
+    let work = crate::mine_kit::temp_file("ardia-app", "work");
     let made = || -> std::io::Result<()> {
         let bundle = work.join("New.app");
         let (program, resources) = (bundle.join("Contents/MacOS"), bundle.join("Contents/Resources"));
@@ -530,7 +530,7 @@ fn refresh_dock() {
 
 fn launcher() -> Option<PathBuf> {
     let contents = std::env::current_exe().ok()?.parent()?.parent()?.to_owned();
-    Some(contents.join("Helpers/CubitAppLauncher")).filter(|path| path.is_file())
+    Some(contents.join("Helpers/ArdiaAppLauncher")).filter(|path| path.is_file())
 }
 
 fn decoded(id: &str) -> String {
@@ -942,7 +942,11 @@ mod mac {
     fn dark_mode() -> bool {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let look: Retained<AnyObject> = msg_send![app, effectiveAppearance];
+            let main: Option<Retained<AnyObject>> = msg_send![app, mainWindow];
+            let look: Retained<AnyObject> = match main {
+                Some(main) => msg_send![&*main, effectiveAppearance],
+                None => msg_send![app, effectiveAppearance],
+            };
             let name: Retained<NSString> = msg_send![&*look, name];
             name.to_string().contains("Dark")
         }
@@ -1123,9 +1127,9 @@ mod tests {
 
     #[test]
     fn mine_launcher_links_name_one_app() {
-        assert!(matches!(asked("cubit-app://open/docs%2Egoogle%2Ecom%2Fdocument"), Some(Ask::Open(id)) if id == "docs.google.com/document"));
-        assert!(matches!(asked("cubit-app://close/x%2Ecom"), Some(Ask::Close(id)) if id == "x.com"));
-        assert!(asked("cubit-app://erase/x").is_none());
+        assert!(matches!(asked("ardia-app://open/docs%2Egoogle%2Ecom%2Fdocument"), Some(Ask::Open(id)) if id == "docs.google.com/document"));
+        assert!(matches!(asked("ardia-app://close/x%2Ecom"), Some(Ask::Close(id)) if id == "x.com"));
+        assert!(asked("ardia-app://erase/x").is_none());
         assert!(asked("https://x.com/").is_none());
         let app = MadeApp {
             id: "docs.google.com/document".into(),
@@ -1140,7 +1144,7 @@ mod tests {
 
     #[test]
     fn mine_an_app_somebody_else_made_is_never_replaced() {
-        let dir = crate::mine_kit::temp_file("cubit-apps", "dir");
+        let dir = crate::mine_kit::temp_file("ardia-apps", "dir");
         let other = dir.join("Spotify.app/Contents");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("Info.plist"), "<plist/>").unwrap();
@@ -1153,7 +1157,7 @@ mod tests {
             path: dir.join("Mine.app"),
         };
         let plist = info_plist(&app, "com.ardia.browser", true);
-        assert!(plist.contains("Spotify &amp; Co") && plist.contains("com.cubit.app.open-spotify-com"));
+        assert!(plist.contains("Spotify &amp; Co") && plist.contains("com.ardia.app.open-spotify-com"));
         std::fs::create_dir_all(dir.join("Mine.app/Contents")).unwrap();
         std::fs::write(dir.join("Mine.app/Contents/Info.plist"), plist).unwrap();
         assert_eq!(place_for(&dir, "Mine", "open.spotify.com"), dir.join("Mine.app"));

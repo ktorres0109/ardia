@@ -13,13 +13,16 @@ mod tests {
         "mine_newtab_cards.rs HEARD",
         "mine_permissions.rs TOLD",
         "mine_apps.rs LOADED",
+        "mine_previews.rs OFF",
+        "mine_previews.rs READ",
         "mine_site_homes.rs LOADED",
         "mine_theme.rs KINDS",
-        "app_icons.rs PATHS",
         "bookmark_engine.rs READ",
         "control_events/regressions.rs NEXT",
         "control_ops/logpoints.rs NEXT_ID",
         "control_ops/logpoints.rs RETAINED_MAP_BYTES",
+        "control_peer/linux.rs RUNNER_SCANS",
+        "control_peer/macos.rs NULL_RELEASES",
         "control_scope.rs NEXT_SCOPE",
         "control_signals.rs APP_ACTIVE",
         "control_signals.rs ASLEEP",
@@ -27,14 +30,15 @@ mod tests {
         "import.rs FOLDER_SAVES",
         "library_actions.rs DOWNLOAD_FLOWS",
         "link_sources.rs SENDERS",
-        "meadow.rs EVENTS",
+        "meadow/mod.rs EVENTS",
         "os_secrets/secret_service.rs RETIRED_SERVICES",
-        "plugins/official.rs TREE_HASHES",
+        "plugins/official/tree.rs TREE_HASHES",
         "plugins/official.rs VERIFIED_STAMPS",
         "telemetry_events.rs TOOLBAR_SHOWN",
         "webkit/autofill.rs BOOK",
         "webkit/logins.rs BOOK",
         "webkit/media.rs BOOK",
+        "webkit/notification_hub/macos.rs PENDING",
         "webkit/notifications.rs BOOK",
         "webkit/page_safety.rs HISTORY_HOOKS",
         "webkit/retiring.rs RETIRED",
@@ -76,7 +80,9 @@ mod tests {
                 file.strip_prefix(root).unwrap().to_owned()
             };
             let relative = relative.to_string_lossy().replace('\\', "/");
-            let control_file = relative.starts_with("control_") || relative == "ipc.rs";
+            let control_file = relative.starts_with("control_")
+                || relative == "ipc.rs"
+                || relative.starts_with("ipc/");
             for line in text.lines() {
                 let Some(rest) = ["pub(crate) static ", "pub static ", "static "]
                     .iter()

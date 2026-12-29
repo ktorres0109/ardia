@@ -14,15 +14,24 @@ pub(super) fn header(c: &Chrome) -> AnyElement {
 }
 
 pub(super) fn page_requires_live_render(window: &str) -> bool {
-    [
-        SlotId::SidebarTabRow,
-        SlotId::SidebarGroupRow,
-        SlotId::SidebarTabs,
-        SlotId::SidebarPinned,
-        SlotId::ComponentButton,
-    ]
-    .into_iter()
-    .any(|slot| crate::chrome_slots::inspection::inspecting(slot) || shown_in(slot, window))
+    tile_transition::in_motion(window)
+        || pinned_grid::glide::in_motion(window)
+        || [
+            SlotId::SidebarTabRow,
+            SlotId::SidebarGroupRow,
+            SlotId::SidebarTabs,
+            SlotId::SidebarPinned,
+            SlotId::ComponentButton,
+        ]
+        .into_iter()
+        .any(|slot| crate::chrome_slots::inspection::inspecting(slot) || shown_in(slot, window))
+}
+
+pub(super) fn tiles_shown(c: &Chrome, profile: &ProfileId, empty: bool) -> bool {
+    if empty {
+        tile_transition::grid_emptied(c, profile.as_str());
+    }
+    !empty || has_pinned(c, profile)
 }
 
 pub(super) fn has_pinned(c: &Chrome, profile: &ProfileId) -> bool {
@@ -45,6 +54,7 @@ pub(super) fn tile_grid(
         Some(profile.as_str()),
         || {
             if c.sections.tiles.is_empty() {
+                tile_transition::grid_emptied(c, profile.as_str());
                 div().into_any_element()
             } else {
                 pinned_grid::pinned_grid(c, profile, &c.sections.tiles, inner, place)
@@ -135,9 +145,40 @@ pub(super) fn layout(
 }
 
 fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
-    if let Some(panel) = mine_panel::panel(c) {
+    let content = library_or_tabs(c, window);
+    if !mine_panel::MINE_PANEL {
+        return content;
+    }
+    div()
+        .relative()
+        .size_full()
+        .child(content)
+        .child(mine_panel::swipes(c))
+        .into_any_element()
+}
+
+fn library_or_tabs(c: &Chrome, window: &Window) -> AnyElement {
+    let Some(panel) = mine_panel::panel(c) else {
+        return tabs_body(c, window);
+    };
+    let key = c.window.id.as_str();
+    if !mine_panel::sliding(key, crate::sidebar::motion_clock::now()) {
         return panel;
     }
+    let tabs = div()
+        .size_full()
+        .opacity(mine_panel::fades(mine_panel::shown(key)).0)
+        .child(tabs_body(c, window));
+    div()
+        .relative()
+        .size_full()
+        .overflow_hidden()
+        .child(tabs)
+        .child(div().absolute().top_0().left_0().h_full().child(panel))
+        .into_any_element()
+}
+
+fn tabs_body(c: &Chrome, window: &Window) -> AnyElement {
     let now = crate::sidebar::motion_clock::now();
     let arc = c.layout.sidebar_field;
     let index = paging_index(c);
@@ -154,8 +195,11 @@ fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
         0.0
     };
     let page_height = (c.layout.height - c.layout.header - field - c.layout.features - footer_height(c)).max(0.0);
-    let frames = Frames::for_motion(pager_moving, footer_moving(&window_key, now));
-    let swipe: SwipeHandler = std::rc::Rc::new(swipe_handler(c, c.layout.sidebar_width));
+    let frames = Frames::for_motion(
+        pager_moving || tile_transition::in_motion(&window_key),
+        footer_moving(&window_key, now),
+    );
+    let swipe: SwipeHandler = std::rc::Rc::new(swipe_handler(c, c.layout.sidebar_width, index));
     let surface = c;
     let ink = c.ink();
     let c = &ink;
@@ -181,23 +225,7 @@ fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
                 drops.drop(dropped, window, cx)
             }
         })
-        .on_drop({
-            let emit = c.emit.clone();
-            let window_id = c.window.id.clone();
-            let installs = !c.window.profile_id.is_incognito();
-            move |paths: &gpui::ExternalPaths, window, cx| {
-                let listed: Vec<String> = paths
-                    .paths()
-                    .iter()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .collect();
-                if installs && !crate::host_data::crx_paths(&listed).is_empty() {
-                    emit.send(Msg::DropFiles(listed), window, cx);
-                } else if let Some(msg) = drag::file_drop(&window_id, None, paths) {
-                    emit.send(msg, window, cx);
-                }
-            }
-        })
+        .on_drop(drag::sidebar_file_drop(c))
         .on_drop({
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();

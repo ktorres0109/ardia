@@ -42,7 +42,7 @@ type Settings = BTreeMap<String, Value>;
 struct Book {
     /// What each loaded profile had at its last look.
     seen: HashMap<String, Settings>,
-    /// What was changed since Cubit started, in any profile.
+    /// What was changed since Ardia started, in any profile.
     changed: Settings,
     front: Option<String>,
     looking: bool,

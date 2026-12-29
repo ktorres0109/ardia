@@ -160,6 +160,26 @@ impl AppCoordinator {
         })
     }
 
+    /// mine: the engine asks to save passwords by itself, so each profile's switch is held off (Bitwarden has them).
+    pub(crate) fn mine_no_password_saving(
+        &self,
+        state: &ardia_state::BrowserState,
+        engine: &dyn ardia_engine::BrowserEngine,
+    ) {
+        for profile in state.profiles.keys() {
+            let Some(id) = self.engine_profile(profile) else {
+                continue;
+            };
+            if !self.bridge.lock().mine_no_passwords.insert(id) {
+                continue;
+            }
+            let flag = ardia_engine::ProfileFlag::PasswordsOffered;
+            if let Err(problem) = engine.set_profile_flag(id, flag, false) {
+                log::warn!("password saving is still on in {profile}: {problem}");
+            }
+        }
+    }
+
     pub(crate) fn write_profile_flag(
         &self,
         profile: &ProfileId,
@@ -182,6 +202,7 @@ impl AppCoordinator {
             ardia_ui::ProfileFlagKind::PreloadPages => ardia_engine::ProfileFlag::PreloadPages,
         };
         let preload = flag == ardia_engine::ProfileFlag::PreloadPages;
+        let on = on && flag != ardia_engine::ProfileFlag::PasswordsOffered;
         match engine.set_profile_flag(id, flag, on) {
             Err(problem) => log::debug!("profile flag for {profile} wasn't set: {problem}"),
             Ok(_) if preload => ardia_telemetry::counts::count(if on {

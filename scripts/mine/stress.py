@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Harder checks of the user's features, each able to fail. QUITS AND REOPENS Cubit.
+"""Harder checks of the user's features, each able to fail. QUITS AND REOPENS Ardia.
 
 It toggles one pin, switches the front window through the profiles and puts both back.
 """
@@ -7,7 +7,7 @@ import json, pathlib, struct, subprocess, sys, time, urllib.parse, zlib, base64
 
 HERE = pathlib.Path(__file__).resolve().parent
 ARTICLE = "https://en.wikipedia.org/wiki/Hoover_Dam"
-APP = "^/Applications/Cubit\\.app/Contents/MacOS/"
+APP = "^/Applications/Ardia\\.app/Contents/MacOS/"
 failures = []
 
 
@@ -107,8 +107,8 @@ def restart():
             break
         time.sleep(1)
     else:
-        raise RuntimeError("Cubit didn't quit")
-    subprocess.run(["open", "-g", "/Applications/Cubit.app"], check=True)
+        raise RuntimeError("Ardia didn't quit")
+    subprocess.run(["open", "-g", "/Applications/Ardia.app"], check=True)
     for _ in range(30):
         time.sleep(3)
         try:
@@ -172,8 +172,8 @@ def same_extensions_everywhere():
 
 
 def one_switch_for_every_profile():
-    hide = "caildndgpdcmfgoofmdgojmankmhegfe"
     first = window()["profile"]
+    hide = next(e["id"] for e in call("extensions.list", profile=first) if e["name"].startswith("Keepa"))
     others = [p for p in profiles() if p != first]
 
     def enabled(profile):
@@ -226,7 +226,7 @@ def reader_themes_paint():
     try:
         call("run", command="toggleReader", tab=opened)
         time.sleep(3)
-        press(opened, "Colors and Width")
+        press(opened, "Reader Settings")
         for name, ground in (("Light", (255, 255, 255)), ("Sepia", (244, 236, 221)), ("Gray", (74, 74, 77)), ("Dark", (28, 28, 30))):
             press(opened, name)
             seen = corner(opened)

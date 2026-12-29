@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Cubit Privacy",
+  "name": "Ardia Privacy",
   "version": "1.4.0",
   "description": "Fingerprint protection, Global Privacy Control, WebRTC IP leak protection and security levels.",
   "content_scripts": [
@@ -44,7 +44,7 @@
   "declarative_net_request": {
     "rule_resources": [
       {
-        "id": "cubit_privacy",
+        "id": "ardia_privacy",
         "enabled": true,
         "path": "rules.json"
       }

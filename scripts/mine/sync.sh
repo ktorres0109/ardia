@@ -2,7 +2,7 @@
 # the user's fork. `sync.sh` lists what upstream added; `sync.sh merge` merges the newest release tag,
 # runs our tests and builds. Branch `mine` and build/ change only if all of that passes.
 # `sync.sh build` rebuilds `mine`; `sync.sh later` applies that build
-# the next time Cubit quits, `sync.sh update` restarts it now. `sync.sh scripts` ships script-only changes in seconds.
+# the next time Ardia quits, `sync.sh update` restarts it now. `sync.sh scripts` ships script-only changes in seconds.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
@@ -10,6 +10,8 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode-beta.app/Contents/Dev
 
 # Builds take half the cores at low priority, so the Mac stays cool and quick for the user. CARGO_BUILD_JOBS overrides.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
+# Upstream builds for size ("s"). For speed the hot paths take about 17% less time (ardia-state's runtime_bench, 2026-12-24).
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
 case "${1:-}" in quick | build | merge)
   if [[ -z "${MINE_GENTLE:-}" ]]; then MINE_GENTLE=1 exec taskpolicy -c utility nice -n 10 "$PWD/scripts/mine/sync.sh" "$@"; fi ;;
 esac
@@ -43,17 +45,17 @@ check_and_build() {
   python3 -I scripts/mine/dock.py --selftest
   grep -q 'ardia.reader.extras' crates/ardia-app/assets/reader/install.js
   if grep -q 'SUFeedURL' crates/ardia-app/resources/release/Info.plist; then echo 'Sparkle feed is back' >&2; return 1; fi
-  grep -q 'options.mock_keychain = self.scratch;' crates/ardia-app/src/cli.rs
-  python3 -I scripts/mine/rebrand.py scripts/build-gpui-macos.sh --release --brand release --out "$1"
+  grep -q 'options.mock_keychain = self.scratch;' crates/ardia-app/src/cli/mod.rs
+  scripts/build-gpui-macos.sh --release --brand release --out "$1"
   scripts/mine/brand.sh "$1/Ardia.app"
 }
 
 # A waiter must not grab a half-branded build.
 stop_waiter() { pkill -f 'bash .*scripts/mine/sync.sh later$' || true; }
 
-running() { pgrep -f "^/Applications/(Ardia|Cubit)\.app/Contents/MacOS/" >/dev/null; }
+running() { pgrep -f "^/Applications/Ardia\.app/Contents/MacOS/" >/dev/null; }
 
-# Swaps the build in the moment Cubit is closed. Nothing slow runs first, so a quick reopen can't win.
+# Swaps the build in the moment Ardia is closed. Nothing slow runs first, so a quick reopen can't win.
 if [[ "${1:-}" == later ]]; then
   while [[ -d build/Ardia.app ]]; do
     if running || ! scripts/mine/sync.sh install; then sleep 0.5; fi
@@ -67,16 +69,16 @@ if [[ "${1:-}" == update ]]; then
   osascript -e 'tell application id "com.ardia.browser" to quit'
   for _ in $(seq 60); do running || break; sleep 0.5; done
   scripts/mine/sync.sh install
-  echo "== launch $(date)" >> target/cubit-run.log; open --stdout target/cubit-run.log --stderr target/cubit-run.log /Applications/Cubit.app
+  echo "== launch $(date)" >> target/ardia-run.log; open -g --stdout target/ardia-run.log --stderr target/ardia-run.log /Applications/Ardia.app
   exit
 fi
 
-# Copies build/ over /Applications/Cubit.app.
+# Copies build/ over /Applications/Ardia.app.
 if [[ "${1:-}" == install ]]; then
-  app=/Applications/Cubit.app
-  if pgrep -f "^/Applications/(Ardia|Cubit)\.app/Contents/MacOS/" >/dev/null; then echo "Quit Ardia first" >&2; exit 1; fi
+  app=/Applications/Ardia.app
+  if pgrep -f "^/Applications/Ardia\.app/Contents/MacOS/" >/dev/null; then echo "Quit Ardia first" >&2; exit 1; fi
   [[ -d build/Ardia.app ]] || { echo "Nothing built" >&2; exit 1; }
-  rm -rf "$app" /Applications/Ardia.app
+  rm -rf "$app"
   mv build/Ardia.app "$app"
   python3 -I scripts/mine/dock.py
   echo "Installed $app"
@@ -91,11 +93,11 @@ if [[ "${1:-}" == quick ]]; then
   stop_waiter
   CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
     CARGO_PROFILE_RELEASE_INCREMENTAL=true \
-    python3 -I scripts/mine/rebrand.py scripts/build-gpui-macos.sh --release --brand release --out "$PWD/build"
+    scripts/build-gpui-macos.sh --release --brand release --out "$PWD/build"
   scripts/mine/brand.sh "$PWD/build/Ardia.app"
   if [[ -z "$(find target/.pruned -mtime -1 2>/dev/null)" ]]; then scripts/mine/prune.sh && touch target/.pruned; fi
   (nohup scripts/mine/sync.sh later > target/mine-later.log 2>&1 &)
-  echo "Queued: applies when Cubit is closed"
+  echo "Queued: applies when Ardia is closed"
   exit
 fi
 
@@ -104,8 +106,8 @@ if [[ "${1:-}" == scripts ]]; then
   find crates/ardia-app/resources/extensions crates/ardia-app/assets -name '*.js' -not -path '*/node_modules/*' -print0 |
     xargs -0 -n1 node --check || { echo "A script has a syntax error" >&2; exit 1; }
   stop_waiter
-  from=build/Ardia.app; [[ -d $from ]] || from=/Applications/Cubit.app
-  if [[ "$(cat "$from/Contents/Resources/cubit-rust.txt" 2>/dev/null)" != "$(scripts/mine/rust-stamp.sh)" ]]; then
+  from=build/Ardia.app; [[ -d $from ]] || from=/Applications/Ardia.app
+  if [[ "$(cat "$from/Contents/Resources/ardia-rust.txt" 2>/dev/null)" != "$(scripts/mine/rust-stamp.sh)" ]]; then
     [[ ! -d build/Ardia.app ]] || (nohup scripts/mine/sync.sh later > target/mine-later.log 2>&1 &)
     echo "Compiled code changed too: use scripts/mine/sync.sh quick" >&2; exit 1
   fi
@@ -119,7 +121,7 @@ if [[ "${1:-}" == scripts ]]; then
   fi
   codesign --verify --deep --strict build/Ardia.app
   (nohup scripts/mine/sync.sh later > target/mine-later.log 2>&1 &)
-  echo "Queued: applies when Cubit is closed"
+  echo "Queued: applies when Ardia is closed"
   exit
 fi
 

@@ -1,23 +1,23 @@
-// mine: the program inside every app Cubit makes from a website. It owns the Dock icon and the running dot,
-// and asks Cubit to show the site's window. Cubit quits it when that window closes.
+// mine: the program inside every app Ardia makes from a website. It owns the Dock icon and the running dot,
+// and asks Ardia to show the site's window. Ardia quits it when that window closes.
 import AppKit
 
 let info = Bundle.main.infoDictionary ?? [:]
-let site = info["CubitAppID"] as? String ?? ""
-let browser = info["CubitBundleID"] as? String ?? "com.ardia.browser"
+let site = info["ArdiaAppID"] as? String ?? ""
+let browser = info["ArdiaBundleID"] as? String ?? "com.ardia.browser"
 
 final class Launcher: NSObject, NSApplicationDelegate {
     var asked = Date.distantPast
     var quiet = CommandLine.arguments.contains("--quiet")
 
-    var cubit: NSRunningApplication? {
+    var ardia: NSRunningApplication? {
         NSRunningApplication.runningApplications(withBundleIdentifier: browser).first
     }
 
     func send(_ verb: String, activates: Bool, then: (() -> Void)? = nil) {
         guard let id = site.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-              let link = URL(string: "cubit-app://\(verb)/\(id)"),
-              let home = cubit?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser)
+              let link = URL(string: "ardia-app://\(verb)/\(id)"),
+              let home = ardia?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser)
         else { then?(); return }
         let setup = NSWorkspace.OpenConfiguration()
         setup.activates = activates
@@ -53,7 +53,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-        guard cubit != nil else { return .terminateNow }
+        guard ardia != nil else { return .terminateNow }
         send("close", activates: false) { app.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }

@@ -4,8 +4,10 @@ fn data_of(state: &BrowserState, id: &ProfileId) -> Option<String> {
     let profile = state.profiles.get(id)?;
     Some(
         profile
-            .data_id
-            .clone()
+            .own_container
+            .as_ref()
+            .map(ToString::to_string)
+            .or_else(|| profile.data_id.clone())
             .unwrap_or_else(|| profile.id.to_string()),
     )
 }

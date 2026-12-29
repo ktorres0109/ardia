@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "Page Theme",
   "version": "0.4.0",
-  "description": "Cubit's page theme: the user's site styles plus Dark Reader's dynamic dark mode for every other site. One mode per site.",
+  "description": "Ardia's page theme: the user's site styles plus Dark Reader's dynamic dark mode for every other site. One mode per site.",
   "icons": {
     "48": "icon-128.png",
     "96": "icon-128.png"

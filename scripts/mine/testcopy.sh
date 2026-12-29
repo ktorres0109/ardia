@@ -1,12 +1,13 @@
 #!/bin/bash
-# mine: hidden test copy of Cubit. Never takes focus, never touches the real profile or keychain.
+# mine: hidden test copy of Ardia. Never takes focus, never touches the real profile or keychain.
 #   scripts/mine/testcopy.sh start [URL] clone build/Ardia.app, rename its bundle id, launch hidden
 #   scripts/mine/testcopy.sh call JSON  send one control-socket request, print the reply
+#   scripts/mine/testcopy.sh idle [S]   after S seconds of rest, fail when it still uses the CPU
 #   scripts/mine/testcopy.sh stop       quit the copy
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-root="$HOME/cubit-test"
-app="$root/CubitTest.app"
+root="${ARDIA_TEST_ROOT:-$HOME/ardia-test}"
+app="$root/ArdiaTest.app"
 data="$root/data"
 tap="$root/frames"
 sock="$data/ArdiaControl.sock"
@@ -15,27 +16,31 @@ pids() { pgrep -f "^$app/Contents/MacOS/" || true; }
 case "${1:-}" in
 start)
   [[ -z "$(pids)" ]] || { echo "already running: $(pids)"; exit 0; }
-  from=${CUBIT_TEST_APP:-build/Ardia.app}; [[ -d $from ]] || from=/Applications/Cubit.app
+  from=${ARDIA_TEST_APP:-build/Ardia.app}; [[ -d $from ]] || from=/Applications/Ardia.app
   [[ -d $from ]] || { echo "build first: scripts/mine/sync.sh quick" >&2; exit 1; }
   mkdir -p "$root" "$data" "$tap"
   rm -rf "$app"
   cp -c -R "$from" "$app"
   plist="$app/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ardia.browser.test" "$plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleName CubitTest" "$plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName ArdiaTest" "$plist" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$plist" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Delete :CFBundleDocumentTypes" "$plist" 2>/dev/null || true
   codesign --force --deep -s - "$app" 2>/dev/null
   rm -f "$data"/Chromium/Singleton* "$data"/Chromium/ardia-profile-owner
   : > "$root/run.log"
+  # ARDIA_TEST_TZ=Asia/Tokyo gives the copy another clock, to see websites by day at night.
+  # Recording the window costs a core by itself: ARDIA_TEST_NO_TAP=1 before `idle`.
+  record=(); [[ -n "${ARDIA_TEST_NO_TAP:-}" ]] || record=(--env ARDIA_FRAME_TAP="$tap")
   open -g -n --stdout "$root/run.log" --stderr "$root/run.log" \
     --env ARDIA_BACKGROUND=1 \
     --env ARDIA_DATA_DIR="$data" \
     --env ARDIA_TEST_INPUT=1 \
+    ${ARDIA_TEST_TZ:+--env TZ="$ARDIA_TEST_TZ"} \
     --env ARDIA_TEST=keychain=file \
-    --env ARDIA_FRAME_TAP="$tap" \
+    ${record[@]+"${record[@]}"} \
     --env ARDIA_LOG="${ARDIA_LOG:-info}" \
-    --env CUBIT_TEST_MESSAGES="${CUBIT_TEST_MESSAGES:-/nonexistent}" \
+    --env ARDIA_TEST_MESSAGES="${ARDIA_TEST_MESSAGES:-/nonexistent}" \
     -a "$app" ${2:+"$2"}
   for _ in $(seq 120); do [[ -S $sock ]] && break; sleep 0.5; done
   [[ -S $sock ]] || { echo "no control socket after 60 s" >&2; exit 1; }
@@ -46,6 +51,14 @@ call)
   printf "%s\n" "$2" | nc -U -w 10 "$sock" | head -c "${3:-20000}" || true
   echo
   ;;
+idle)
+  # A loop that keeps waking the app passes every test and burns a core (2026-12-24), so measure it.
+  pid=$(pids | head -1); [[ -n "$pid" ]] || { echo "not running" >&2; exit 1; }
+  used() { ps -o time= -p "$pid" | awk -F'[:.]' '{ print ($1 * 60 + $2) * 100 + $3 }'; }
+  sleep "${2:-15}"; from=$(used); sleep 10; percent=$(( ($(used) - from) / 10 ))
+  echo "idle CPU: $percent%"
+  (( percent < 10 )) || { echo "too much: sample $pid" >&2; exit 1; }
+  ;;
 stop)
   for pid in $(pids); do kill "$pid" 2>/dev/null || true; done
   for _ in $(seq 20); do [[ -z "$(pids)" ]] && break; sleep 0.5; done
@@ -53,7 +66,7 @@ stop)
   echo stopped
   ;;
 *)
-  sed -n 2,5p "$0"
+  sed -n 2,6p "$0"
   exit 1
   ;;
 esac

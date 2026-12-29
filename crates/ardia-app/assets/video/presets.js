@@ -113,5 +113,5 @@
 
   const logic = { curve, dimFor, RANGES, SLOTS, BUILT_IN, AUTO, bare, matches, allowed, values, resolve, presetValues, assigned, cleanGlobal };
   if (typeof module === "object" && module.exports) module.exports = logic;
-  else window.__cubitVideoLogic = logic;
+  else window.__ardiaVideoLogic = logic;
 })();

@@ -128,6 +128,59 @@ fn serialize_seen_theme<S: Serializer>(
     serialize_theme(theme.as_ref().unwrap_or(&None), serializer)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileDataToDelete {
+    pub profile: ProfileId,
+    pub data: String,
+    #[serde(deserialize_with = "json::lenient", default)]
+    pub name: String,
+    #[serde(default)]
+    pub containers: Vec<ContainerId>,
+    #[serde(
+        default,
+        skip_serializing_if = "json::is_false",
+        serialize_with = "json::serialize_true",
+        deserialize_with = "json::true_flag"
+    )]
+    pub whole_folder: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "json::is_false",
+        serialize_with = "json::serialize_true",
+        deserialize_with = "json::true_flag"
+    )]
+    pub chromium_done: bool,
+    #[serde(flatten)]
+    pub extra: Fields,
+}
+
+impl ProfileDataToDelete {
+    pub(crate) fn is_same_deletion(&self, other: &Self) -> bool {
+        self.profile == other.profile && self.data == other.data
+    }
+
+    pub(crate) fn rows(saved: Option<Value>) -> Vec<Self> {
+        let Some(Value::Array(rows)) = saved else {
+            return Vec::new();
+        };
+        let usable = |left: &Self| {
+            crate::ids::is_own_id(left.profile.as_str())
+                && !left.profile.is_incognito()
+                && !ProfileId::new(&left.data).is_incognito()
+        };
+        rows.into_iter()
+            .filter_map(|row| serde_json::from_value(row).ok())
+            .filter(usable)
+            .collect()
+    }
+
+    pub(crate) fn entry(left: &[Self]) -> Option<(String, Value)> {
+        let rows = serde_json::to_value(left).ok()?;
+        (!left.is_empty()).then(|| ("profileDataToDelete".to_owned(), rows))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Container {
@@ -256,6 +309,13 @@ pub struct Profile {
     pub password_manager: Option<String>,
     #[serde(default, deserialize_with = "lenient_containers")]
     pub containers: Vec<Container>,
+    /// mine: the container this space's Chromium pages always live in when it shares another space's engine profile.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient"
+    )]
+    pub own_container: Option<ContainerId>,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -286,8 +346,16 @@ impl Profile {
             sync_tabs: false,
             password_manager: None,
             containers,
+            own_container: None,
             extra: Fields::new(),
         }
+    }
+
+    /// mine: which WebKit store and site ledger the space uses; its own even when it shares an engine profile.
+    pub fn webkit_store(&self) -> String {
+        self.own_container
+            .as_ref()
+            .map_or_else(|| self.engine_profile(), |own| own.as_str().to_owned())
     }
 
     pub fn container(&self, id: &ContainerId) -> Option<&Container> {
@@ -383,6 +451,81 @@ mod tests {
                 "stops": [{"color": {"a": 1, "b": 0.596, "g": 0.478, "r": 0.753}, "x": 0.66, "y": 0.42}]}},
             "seenColor": "plum", "seenTheme": null, "syncTabs": true, "pinnedCollapsed": false, "futureField": {"x": 1}
         })
+    }
+
+    #[test]
+    fn mine_a_space_in_its_own_container_shares_the_engine_but_no_sign_ins() {
+        let mut state = crate::BrowserState::default();
+        let mut space = |id: &str, own: bool| {
+            let id = ProfileId::new(id);
+            let mut p = Profile::new(id.clone(), "x", ProfileColor::Blue, 0);
+            if own {
+                p.data_id = Some(crate::ids::DEFAULT_PROFILE_ID.into());
+                p.own_container = Some(ContainerId::new(id.as_str()));
+            }
+            Arc::make_mut(&mut state.profiles).insert(id.clone(), Arc::new(p));
+            id
+        };
+        let (personal, school) = (space("default", false), space("p-1", true));
+        assert_eq!(state.engine_profile(&school), state.engine_profile(&personal));
+        assert_ne!(state.webkit_store(&school), state.webkit_store(&personal));
+        assert_eq!(state.webkit_store(&school), "p-1");
+        let tab = |profile: &ProfileId| {
+            crate::tabs::Tab::new(crate::TabId::new("t"), crate::WindowId::new("w"), profile.clone(), "", 0)
+        };
+        assert_eq!(state.engine_container(&tab(&personal)), None);
+        assert_eq!(state.engine_container(&tab(&school)), Some(ContainerId::new("p-1")));
+        let mut picked = tab(&school);
+        picked.container_id = Some(ContainerId::new("p-1-work"));
+        assert_eq!(state.engine_container(&picked), Some(ContainerId::new("p-1-work")));
+        let private = tab(&ProfileId::new("incognito-1@p-1"));
+        assert_eq!(state.engine_container(&private), None, "a private window has no container");
+        let note = state.data_to_delete_with(&school).unwrap();
+        assert!(note.containers.contains(&ContainerId::new("p-1")) && !note.whole_folder);
+        let reach = |store: &str| state.containers_of_store(store).unwrap();
+        assert!(reach("p-1").contains(&ContainerId::new("p-1")));
+        assert!(!reach("").contains(&ContainerId::new("p-1")), "Personal's clears stop at Personal");
+        let saved = serde_json::to_value(&*state.profiles[&school]).unwrap();
+        assert_eq!(saved["ownContainer"], "p-1");
+        let back: Profile = serde_json::from_value(saved).unwrap();
+        assert_eq!(back.own_container, Some(ContainerId::new("p-1")));
+    }
+
+    #[test]
+    fn mine_sharing_with_a_contained_space_shares_its_container_and_deleting_it_forgets_its_old_folder() {
+        use crate::actions::Action;
+        let store = crate::BrowserStore::in_memory(
+            {
+                let mut state = crate::BrowserState::default();
+                for id in ["default", "p-1", "p-2"] {
+                    let mut p = Profile::new(ProfileId::new(id), id, ProfileColor::Blue, 0);
+                    if id == "p-1" {
+                        p.data_id = Some(crate::ids::DEFAULT_PROFILE_ID.into());
+                        p.own_container = Some(ContainerId::new(id));
+                    }
+                    Arc::make_mut(&mut state.profiles).insert(p.id.clone(), Arc::new(p));
+                    Arc::make_mut(&mut state.profile_order).push(ProfileId::new(id));
+                }
+                state
+            },
+            crate::ids::IdGen::new(1),
+        );
+        let (one, two) = (ProfileId::new("p-1"), ProfileId::new("p-2"));
+        let share = Action::ShareProfileData { profile: two.clone(), with: one.clone() };
+        store.dispatch(share).unwrap();
+        assert_eq!(store.snapshot().webkit_store(&two), "p-1");
+        let old_folder = || {
+            let state = store.snapshot();
+            let notes = state.persisted.data_to_delete.clone();
+            (
+                notes.iter().any(|n| n.data == "p-1" && n.whole_folder),
+                state.persisted.orphaned_profile_data.contains(&"p-1".to_owned()),
+            )
+        };
+        store.dispatch(Action::DeleteProfile { profile: one }).unwrap();
+        assert_eq!(old_folder(), (false, false), "the other space still needs it");
+        store.dispatch(Action::DeleteProfile { profile: two }).unwrap();
+        assert_eq!(old_folder(), (true, true));
     }
 
     #[test]

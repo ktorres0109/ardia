@@ -75,6 +75,13 @@ pub fn home_for(homes: &[(String, ProfileId)], url: &str) -> Option<ProfileId> {
         .map(|(_, profile)| profile.clone())
 }
 
+/// Extensions are set up once, in Personal, for every space: the store and their options pages open there.
+fn is_extension_store(url: &str) -> bool {
+    ["https://chromewebstore.google.com/", "https://chrome.google.com/webstore"]
+        .iter()
+        .any(|store| url.starts_with(store))
+}
+
 impl AppCoordinator {
     pub(crate) fn mine_site_homes_listed(&self) -> Vec<(String, String)> {
         let state = self.store.snapshot();
@@ -117,15 +124,51 @@ impl AppCoordinator {
         save(&data_dir, &next);
     }
 
+    /// None while the window's extensions aren't listed yet.
+    fn is_extension_options(&self, tab: ardia_engine::EngineTabId, url: &str) -> Option<bool> {
+        if !url.starts_with("chrome-extension://") {
+            return Some(false);
+        }
+        let state = self.store.snapshot();
+        let window = state.tab(self.state_tab(tab)?.as_str())?.window_id.clone();
+        let listed = self.extension_list(&window);
+        let plain = |page: &str| page.split('#').next().map(str::to_owned);
+        let found = (listed.items.iter())
+            .filter_map(|item| item.options_url.as_deref())
+            .any(|page| plain(page) == plain(url));
+        (found || listed.loaded).then_some(found)
+    }
+
     pub(crate) fn mine_site_home_event(&self, event: &EngineEvent) {
-        let EngineEvent::UrlChanged { tab, url } = event else {
-            return;
-        };
+        if let EngineEvent::UrlChanged { tab, url } = event {
+            self.mine_send_home(*tab, url, 10);
+        }
+    }
+
+    fn mine_send_home(&self, tab: ardia_engine::EngineTabId, url: &str, tries: u8) {
         let homes = homes(self.config().data_dir.as_deref());
-        let Some(home) = home_for(&homes, url) else {
+        let shares = self.store.read(|s| s.spaces_share_engine());
+        let options = if shares { self.is_extension_options(tab, url) } else { Some(false) };
+        if options.is_none() && tries > 0 {
+            let url = url.to_owned();
+            let soon = std::time::Duration::from_secs(1);
+            self.later_under("ardia-options-page", crate::counted::token(), soon, move |me| {
+                let state = me.store.snapshot();
+                let there = me.state_tab(tab).is_some_and(|listed| {
+                    state.tab(listed.as_str()).is_some_and(|listed| listed.url == url)
+                });
+                if there {
+                    me.mine_send_home(tab, &url, tries - 1);
+                }
+            });
+            return;
+        }
+        let setup = shares && (is_extension_store(url) || options == Some(true));
+        let home = setup.then(ProfileId::default_profile).or_else(|| home_for(&homes, url));
+        let Some(home) = home else {
             return;
         };
-        let Some(state_tab) = self.state_tab(*tab) else {
+        let Some(state_tab) = self.state_tab(tab) else {
             return;
         };
         let shown = self.store.snapshot();
@@ -163,6 +206,12 @@ mod tests {
         assert_eq!(home_for(&homes, "https://notyoutube.com/"), None);
         assert_eq!(home_for(&homes, "https://example.com/?u=youtube.com"), None);
         assert_eq!(home_for(&homes, "ardia://newtab"), None);
+    }
+
+    #[test]
+    fn mine_the_extension_store_belongs_to_personal() {
+        assert!(is_extension_store("https://chromewebstore.google.com/detail/bitwarden/nngceckbapebfimnlniiiahkandclblb"));
+        assert!(!is_extension_store("https://example.com/"));
     }
 
     #[test]

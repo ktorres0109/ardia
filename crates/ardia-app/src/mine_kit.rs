@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
-/// A file name in the temp folder that no other call in any running Cubit uses.
+/// A file name in the temp folder that no other call in any running Ardia uses.
 pub fn temp_file(stem: &str, extension: &str) -> PathBuf {
     let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("{stem}-{}-{serial}.{extension}", std::process::id()))
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn mine_a_state_file_is_replaced_whole_and_leaves_nothing_behind() {
-        let dir = std::env::temp_dir().join(format!("cubit-kit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ardia-kit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("mine-extensions.json");
@@ -167,7 +167,7 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(names, vec![std::ffi::OsString::from("mine-extensions.json")]);
         assert!(write_atomic(&dir.join("missing").join("x.json"), b"{}").is_err());
-        assert_ne!(temp_file("cubit-listen", "mp3"), temp_file("cubit-listen", "mp3"));
+        assert_ne!(temp_file("ardia-listen", "mp3"), temp_file("ardia-listen", "mp3"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

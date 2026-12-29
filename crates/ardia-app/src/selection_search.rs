@@ -1,7 +1,11 @@
 use std::sync::Arc;
 
-use ardia_engine::{ContextMenuItem, ContextMenuTarget, EngineTabId};
+use ardia_engine::{
+    BrowserEngine, ContextMenuItem, ContextMenuTarget, EngineBackend, EngineError, EngineTabId,
+    GlobalCommand,
+};
 use ardia_state::BrowserState;
+use ardia_state::omnibox::engines::engine_by_id;
 use ardia_ui::UiHost;
 use serde_json::Value;
 
@@ -38,15 +42,15 @@ fn mine_items(target: &ContextMenuTarget) -> Vec<ContextMenuItem> {
     };
     let what = if selected { "Selection" } else { "Page" };
     let mut rows = vec![
-        ("mine-highlight", "Highlight".to_owned()),
         ("mine-listen", format!("Read {what} Aloud")),
+        ("mine-highlight", "Highlight".to_owned()),
         ("mine-md-copy", "Copy page as Markdown".to_owned()),
         ("mine-md-selection", "Copy selection as Markdown".to_owned()),
         ("mine-md-save", "Save as .md".to_owned()),
         ("mine-md-zip", "Save as .zip with images".to_owned()),
         ("mine-md-full", "Copy full page as Markdown".to_owned()),
-        ("mine-later", "Save Page for Later".to_owned()),
-        ("mine-later-close", "Save for Later and Close Tab".to_owned()),
+        ("mine-later", "Archive and Keep Open".to_owned()),
+        ("mine-later-close", "Archive Tab".to_owned()),
         ("mine-app", "Make App…".to_owned()),
     ];
     rows.retain(|(id, _)| match *id {
@@ -64,6 +68,49 @@ fn flag(modifiers: &Value, key: &str) -> bool {
 }
 
 impl AppCoordinator {
+    pub(crate) fn apply_selection_search(&self, state: &BrowserState, engine: &dyn BrowserEngine) {
+        if !matches!(
+            engine.backend(),
+            EngineBackend::Linux | EngineBackend::Windows
+        ) {
+            return;
+        }
+        let settings = &state.settings;
+        let last = {
+            let mut bridge = self.bridge.lock();
+            if bridge
+                .search_settings_sent
+                .as_ref()
+                .is_some_and(|last| Arc::ptr_eq(last, settings))
+            {
+                return;
+            }
+            bridge.search_settings_sent.replace(settings.clone())
+        };
+        if last.is_some_and(|last| {
+            last.search_engine == settings.search_engine
+                && last.custom_search_url == settings.custom_search_url
+                && last.custom_search_engines == settings.custom_search_engines
+                && last.extension_search_engines == settings.extension_search_engines
+        }) {
+            return;
+        }
+        let provider = engine_by_id(&state.search_engines(), &settings.search_engine);
+        if let Err(error) = engine.global(GlobalCommand::SetDefaultSearchEngine {
+            name: provider.name,
+            keyword: provider.keyword,
+            url: provider.url,
+        }) {
+            log::debug!("Could not set the page menu search engine: {error}");
+            if !matches!(
+                error,
+                EngineError::Unsupported(_) | EngineError::Service { .. }
+            ) {
+                self.bridge.lock().search_settings_sent = None;
+            }
+        }
+    }
+
     pub fn context_menu_items_for(
         &self,
         tab: EngineTabId,
@@ -125,7 +172,7 @@ impl AppCoordinator {
                     "mine-md-save" => self.mine_export(&tab, "article", To::File),
                     "mine-md-zip" => self.mine_export(&tab, "article", To::Zip),
                     "mine-md-full" => self.mine_export(&tab, "full", To::Clipboard),
-                    "mine-listen" => self.mine_listen(&tab),
+                    "mine-listen" => self.mine_listen(&tab, true),
                     "mine-later" => self.mine_library_save(&tab, false),
                     "mine-later-close" => self.mine_library_save(&tab, true),
                     "mine-app" => self.mine_make_app(&tab),

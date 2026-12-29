@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionSaved {
+    Written,
+    Unchanged,
+}
+
 pub(super) fn save_dirty(
     dir: &DataDir,
     files: &mut SessionFiles,
@@ -14,6 +20,7 @@ pub(super) fn save_dirty(
     let mut downloads_written = None;
     let mut pin_backup = PinBackupOutcome::None;
     let mut pin_backup_failed = false;
+    let mut session_saved = None;
     let mut note = |ok: Result<(), String>, flag: &mut bool| {
         if let Err(e) = ok {
             *flag = true;
@@ -32,7 +39,12 @@ pub(super) fn save_dirty(
                 pin_backup = outcome;
                 let json = state.session_json();
                 match files.write_session(&json, now) {
-                    Ok(()) => {
+                    Ok(wrote) => {
+                        session_saved = Some(if wrote {
+                            SessionSaved::Written
+                        } else {
+                            SessionSaved::Unchanged
+                        });
                         if !unchanged {
                             pin_guard.commit(Arc::clone(state));
                             pin_guard.saved_revision = revision;
@@ -93,6 +105,12 @@ pub(super) fn save_dirty(
             &mut failed.typed_redirects,
         );
     }
+    if dirty.boosts {
+        note(
+            crate::boosts::save(dir, &state.boosts).map_err(|e| format!("boosts: {e}")),
+            &mut failed.boosts,
+        );
+    }
     let error = (!errors.is_empty()).then(|| errors.join("; "));
     SaveOutcome {
         failed,
@@ -100,5 +118,6 @@ pub(super) fn save_dirty(
         downloads_written,
         pin_backup,
         pin_backup_failed,
+        session_saved,
     }
 }

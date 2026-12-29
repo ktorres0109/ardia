@@ -12,7 +12,7 @@ impl AppCoordinator {
         let profile: ProfileId = state
             .profiles
             .keys()
-            .find(|id| state.engine_profile(id) == engine_profile)
+            .find(|id| state.webkit_store(id) == engine_profile)
             .cloned()
             .or_else(|| {
                 engine_profile
@@ -38,9 +38,7 @@ impl AppCoordinator {
             then(self);
             return;
         };
-        let reply = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .settings(origin);
+        let reply = self.site_rules(Services::new(engine.as_ref(), &dir), profile, origin);
         let me = self.weak();
         let profile = profile.to_owned();
         let origin = origin.to_owned();
@@ -63,7 +61,7 @@ impl AppCoordinator {
         else {
             return;
         };
-        let reply = Services::new(engine.as_ref(), &dir).sites().origins();
+        let reply = self.site_rule_origins(Services::new(engine.as_ref(), &dir), profile);
         let me = self.weak();
         let profile = profile.to_owned();
         self.spawn(async move {
@@ -99,6 +97,7 @@ impl AppCoordinator {
         note(profile, origin, kind, answer);
         self.webkit_answers_changed(profile, origin);
         if site_settings::is_private(profile) {
+            self.invalidate_autoplay();
             return;
         }
         let (Some(engine), Some(dir)) = (self.engine(), self.webkit_engine_profile_dir(profile))
@@ -110,9 +109,12 @@ impl AppCoordinator {
             Some(false) => "block",
             None => "default",
         };
-        let reply = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .set_setting(origin, kind, value);
+        let reply = self.write_site_setting(
+            Services::new(engine.as_ref(), &dir),
+            profile,
+            origin,
+            Some((kind, value)),
+        );
         self.spawn(async move {
             if let Err(problem) = reply.await {
                 log::warn!("the WebKit site choice wasn't saved: {problem}");

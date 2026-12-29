@@ -11,21 +11,21 @@ use crate::mine_forget::site_of;
 const FILE: &str = "mine-unlock.json";
 const UNLOCK: &str = r#"(() => {
   const root = document.documentElement;
-  if (!root || root.dataset.cubitUnlock === "on") return;
-  const fresh = root.dataset.cubitUnlock === undefined;
-  root.dataset.cubitUnlock = "on";
+  if (!root || root.dataset.ardiaUnlock === "on") return;
+  const fresh = root.dataset.ardiaUnlock === undefined;
+  root.dataset.ardiaUnlock = "on";
   if (!fresh) return;
   const free = (event) => {
-    if (root.dataset.cubitUnlock === "on") event.stopImmediatePropagation();
+    if (root.dataset.ardiaUnlock === "on") event.stopImmediatePropagation();
   };
   for (const type of ["copy", "cut", "paste", "selectstart", "contextmenu"]) {
     window.addEventListener(type, free, true);
   }
   const style = document.createElement("style");
-  style.textContent = 'html[data-cubit-unlock="on"] * { -webkit-user-select: text !important; user-select: text !important; }';
+  style.textContent = 'html[data-ardia-unlock="on"] * { -webkit-user-select: text !important; user-select: text !important; }';
   (document.head || root).append(style);
 })();"#;
-const LOCK: &str = r#"if (document.documentElement.dataset.cubitUnlock) document.documentElement.dataset.cubitUnlock = "off";
+const LOCK: &str = r#"if (document.documentElement.dataset.ardiaUnlock) document.documentElement.dataset.ardiaUnlock = "off";
 post("result", "ok");"#;
 
 static SITES: crate::mine_kit::SiteSet = crate::mine_kit::SiteSet::new(FILE);
@@ -61,7 +61,7 @@ impl AppCoordinator {
             return;
         };
         self.spawn(async move {
-            crate::reader::evaluate_in_world(engine.as_ref(), engine_tab, None, UNLOCK).await;
+            crate::page_world::evaluate_in_world(engine.as_ref(), engine_tab, None, crate::reader::READER, UNLOCK).await;
         });
     }
 
@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn mine_unlock_scripts_stay_switchable() {
         assert!(UNLOCK.contains("stopImmediatePropagation"));
-        assert!(UNLOCK.contains(r#"dataset.cubitUnlock === "on") return"#));
+        assert!(UNLOCK.contains(r#"dataset.ardiaUnlock === "on") return"#));
         assert!(crate::page_script::posts_its_result(LOCK));
         assert!(crate::page_script::posts_only_strings(LOCK));
     }

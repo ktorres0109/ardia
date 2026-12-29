@@ -1,7 +1,12 @@
 (() => {
-  if (window !== top || window.__cubitSound) return;
-  const logic = window.__cubitSoundLogic;
-  const KEY = "cubit-sound";
+  if (window !== top || window.__ardiaSound) return;
+  const logic = window.__ardiaSoundLogic;
+  const KEY = "ardia-sound";
+  try {
+    const saved = localStorage.getItem("cubit-sound");
+    if (saved !== null && localStorage.getItem(KEY) === null) localStorage.setItem(KEY, saved);
+    localStorage.removeItem("cubit-sound");
+  } catch {}
   const load = () => {
     try {
       return JSON.parse(localStorage.getItem(KEY));
@@ -77,6 +82,7 @@
   font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; user-select: none;
   animation: in .16s cubic-bezier(.2,.8,.2,1); transform-origin: top right; }
 @keyframes in { from { opacity: 0; transform: scale(.96) translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media (prefers-color-scheme: light) { .p { --bg: rgba(245,245,245,.98); --group: rgba(0,0,0,.028); --line: rgba(0,0,0,.07); --div: rgba(0,0,0,.09);
   --text: #000; --text2: rgba(0,0,0,.55); --text3: rgba(0,0,0,.35); --control: #fff; --hover: #f7f7f7; --off: rgba(0,0,0,.1); --accent: #007aff; --warn: #ff9500;
   box-shadow: 0 0 0 .5px rgba(0,0,0,.14), 0 12px 40px rgba(0,0,0,.2); } }
@@ -108,8 +114,15 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; height:
   const shown = (key, value) => (key === "volume" ? `${Math.round(value * 100)}%` : `${value > 0 ? "+" : ""}${value} dB`);
   let panel = null;
   let panelRoot = null;
+  const leave = (gone) => {
+    if (!gone) return;
+    if (!gone.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return gone.remove();
+    gone.style.pointerEvents = "none";
+    gone.animate([{ opacity: 1 }, { opacity: 0, transform: "translateY(-4px) scale(.96)" }], { duration: 120, easing: "ease-in" })
+      .onfinish = () => gone.remove();
+  };
   const close = () => {
-    panel?.remove();
+    leave(panel);
     panel = null;
   };
   const status = () => {
@@ -144,7 +157,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; height:
       make("style", {}, STYLE),
       make("div", { class: "p", role: "dialog", "aria-label": "Sound" },
         make("div", { class: "head" },
-          make("div", { class: "t" }, make("b", {}, "Sound"), make("small", {}, location.hostname.replace(/^www\./, ""))),
+          make("div", { class: "t" }, make("b", {}, "Sound"), make("small", {}, location.protocol === "chrome-error:" ? "" : location.hostname.replace(/^www\./, ""))),
           make("label", { class: "sw" }, make("input", { type: "checkbox", checked: settings.on, "aria-label": "EQ on for this site", onchange: (e) => {
             settings.on = e.target.checked;
             changed();
@@ -174,7 +187,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; height:
   const open = () => {
     if (panel) return close();
     panel = document.createElement("div");
-    panel.dataset.cubitSoundPanel = "";
+    panel.dataset.ardiaSoundPanel = "";
     panel.style.cssText = "position:fixed;top:12px;right:12px;z-index:2147483647;";
     panelRoot = panel.attachShadow({ mode: "closed" });
     for (const name of ["keydown", "keyup", "keypress"])
@@ -182,12 +195,12 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; height:
     render();
     (document.fullscreenElement || document.documentElement).append(panel);
   };
-  document.addEventListener("cubit-sound-panel", open);
+  document.addEventListener("ardia-sound-panel", open);
   addEventListener("pointerdown", (event) => {
     if (panel && !event.composedPath().includes(panel)) close();
   }, true);
   addEventListener("keydown", (event) => {
     if (panel && event.key === "Escape") close();
   }, true);
-  window.__cubitSound = { settings: () => settings, graphs: () => graphs.size };
+  window.__ardiaSound = { settings: () => settings, graphs: () => graphs.size };
 })();

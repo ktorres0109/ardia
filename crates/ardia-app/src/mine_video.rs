@@ -23,13 +23,13 @@ fn built_in() -> String {
 
 const FILE: &str = "mine-video.json";
 const OPEN_SOUND: &str =
-    r#"document.dispatchEvent(new CustomEvent("cubit-sound-panel")); post("result", "true")"#;
+    r#"document.dispatchEvent(new CustomEvent("ardia-sound-panel")); post("result", "true")"#;
 const OPEN_PANEL: &str =
-    r#"document.dispatchEvent(new CustomEvent("cubit-video-panel")); post("result", "true")"#;
+    r#"document.dispatchEvent(new CustomEvent("ardia-video-panel")); post("result", "true")"#;
 
 const READ_OUTBOX: &str = r#"let waiting = "";
-try { waiting = localStorage.getItem("cubit-video-global") || ""; } catch (_) {}
-post("result", JSON.stringify({ open: Boolean(document.querySelector("[data-cubit-video-panel]")), waiting }));"#;
+try { waiting = localStorage.getItem("ardia-video-global") || ""; } catch (_) {}
+post("result", JSON.stringify({ open: Boolean(document.querySelector("[data-ardia-video-panel]")), waiting }));"#;
 const MAX_OUTBOX: usize = 64 * 1024;
 
 struct Loaded {
@@ -139,7 +139,7 @@ fn newer(all: &Value, waiting: &str) -> Option<Value> {
 }
 
 fn with_defaults(defaults: &Value) -> String {
-    format!("window.__cubitVideoDefaults = {defaults};\n{}", built_in())
+    format!("window.__ardiaVideoDefaults = {defaults};\n{}", built_in())
 }
 
 fn write(path: &Path, all: &Value) {
@@ -251,7 +251,7 @@ impl AppCoordinator {
         let read = self.evaluate_page_within(&state_tab, READ_OUTBOX, Duration::from_secs(2));
         self.spawn(async move {
             take_outbox(read.await);
-            crate::reader::evaluate_in_world(engine.as_ref(), engine_tab, None, &script()).await;
+            crate::page_world::evaluate_in_world(engine.as_ref(), engine_tab, None, crate::reader::READER, &script()).await;
         });
     }
 }
@@ -269,7 +269,7 @@ mod tests {
             json!({ "enabled": false, "sharpness": 0.7, "saturation": 1, "contrast": 1, "upscale": true,
                 "rev": 0.0, "slots": [null, null, null, null, null], "sites": {}, "never": [], "only": [] })
         );
-        assert!(with_defaults(&all).starts_with("window.__cubitVideoDefaults = {"));
+        assert!(with_defaults(&all).starts_with("window.__ardiaVideoDefaults = {"));
         assert_eq!(defaults(Some(b"junk"))["enabled"], true);
         assert!(OPEN_PANEL.contains(r#"post("result", "#));
         assert!(crate::page_script::posts_its_result(OPEN_SOUND));

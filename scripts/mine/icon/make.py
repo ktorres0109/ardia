@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cubit's icon: an adaptive light/dark Rubik's-style cube; inside the app, the same cube. SVG rendered by render.mjs."""
+"""Ardia's icon: an adaptive light/dark Rubik's-style cube; inside the app, the same cube. SVG rendered by render.mjs."""
 import os, subprocess, tempfile
 
 import json, sys
@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     f"{tmp}/mark.svg:{tmp}/mark.png",
                     f"{tmp}/cube.svg:{bundle}/Assets/cube.png"], check=True, timeout=90)
     size(f"{tmp}/mask.png", 128, os.path.join(assets, "new-tab-mark.png"))
-    size(f"{tmp}/mark.png", 128, os.path.join(assets, "cubit-mark.png"))
+    size(f"{tmp}/mark.png", 128, os.path.join(assets, "ardia-mark.png"))
     # Every place upstream draws its own logo gets ours.
     for path in ("app-icon.png", "onboarding/app-icon.png"):
         size(big, 512, os.path.join(assets, path))

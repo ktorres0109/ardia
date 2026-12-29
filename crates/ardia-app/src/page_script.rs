@@ -219,7 +219,7 @@ pub fn posts_only_strings(body: &str) -> bool {
     })
 }
 
-fn refused(body: &str) -> Option<LocalBoxFuture<'static, Option<Value>>> {
+pub(crate) fn refused(body: &str) -> Option<LocalBoxFuture<'static, Option<Value>>> {
     if posts_its_result(body) && posts_only_strings(body) {
         return None;
     }

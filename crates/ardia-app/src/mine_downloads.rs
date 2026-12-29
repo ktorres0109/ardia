@@ -25,7 +25,8 @@ impl AppCoordinator {
             return;
         }
         let state = self.store().snapshot();
-        let Some(known) = earlier(state.downloads.items(), &item.id, &item.url) else {
+        let rows: Vec<Download> = state.downloads.items().iter().cloned().collect();
+        let Some(known) = earlier(&rows, &item.id, &item.url) else {
             return;
         };
         let Some(window) = self.command_window(&state) else {

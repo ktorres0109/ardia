@@ -1,5 +1,5 @@
 // mine: the loaded page as Markdown. mode: "auto" | "article" | "selection" | "full".
-// With zip, images become "cubit-img:N" and are listed in `images` for the app to save.
+// With zip, images become "ardia-img:N" and are listed in `images` for the app to save.
 ((Readability, TurndownService, mode, zip) => {
   const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|LINK|META)$/;
   const CLUTTER = "button,input,select,textarea,nav,aside,dialog,[hidden],[aria-hidden=true]";
@@ -102,7 +102,7 @@
     if (tag === "svg") return svgImage(node);
     if (tag === "PRE") {
       const pre = out.createElement("pre");
-      pre.setAttribute("data-cubit-lang", language(node));
+      pre.setAttribute("data-ardia-lang", language(node));
       const code = out.createElement("code");
       code.textContent = codeText(node, range);
       pre.append(code);
@@ -193,7 +193,7 @@
       const code = node.textContent.replace(/\n+$/, "");
       const longest = Math.max(2, ...(code.match(/`+/g) || []).map((run) => run.length));
       const fence = "`".repeat(longest + 1);
-      return "\n\n" + fence + (node.getAttribute("data-cubit-lang") || "") + "\n" + code + "\n" + fence + "\n\n";
+      return "\n\n" + fence + (node.getAttribute("data-ardia-lang") || "") + "\n" + code + "\n" + fence + "\n\n";
     },
   });
   service.addRule("image", {
@@ -204,7 +204,7 @@
       if (zip && /^(https?|data):/i.test(src)) {
         let at = images.indexOf(src);
         if (at < 0) at = images.push(src) - 1;
-        return `![${alt}](cubit-img:${at})`;
+        return `![${alt}](ardia-img:${at})`;
       }
       return !src || src.startsWith("data:") ? "" : `![${alt}](${target(src)})`;
     },

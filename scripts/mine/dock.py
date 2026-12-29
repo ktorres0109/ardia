@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Keep Cubit in the Dock and drop any old Ardia tile."""
+"""Keep Ardia in the Dock and drop any old Cubit tile."""
 import plistlib, subprocess
 
-APP = "/Applications/Cubit.app/"
+APP = "/Applications/Ardia.app/"
 
 
 def tile():
-    return {"tile-type": "file-tile", "tile-data": {"file-label": "Cubit", "bundle-identifier": "com.ardia.browser", "file-data": {"_CFURLString": "file://" + APP, "_CFURLStringType": 15}}}
+    return {"tile-type": "file-tile", "tile-data": {"file-label": "Ardia", "bundle-identifier": "com.ardia.browser", "file-data": {"_CFURLString": "file://" + APP, "_CFURLStringType": 15}}}
 
 
 def address(item):
@@ -14,7 +14,7 @@ def address(item):
 
 
 def pinned(apps):
-    kept = [a for a in apps if not address(a).endswith("/Ardia.app/")]
+    kept = [a for a in apps if not address(a).endswith("/Cubit.app/")]
     if any(address(a) == "file://" + APP for a in kept):
         return kept
     at = next((i for i, a in enumerate(kept) if address(a).endswith("/Safari.app/")), 0)
@@ -23,7 +23,7 @@ def pinned(apps):
 
 def selftest():
     other = {"tile-data": {"file-data": {"_CFURLString": "file:///x/Safari.app/"}}}
-    old = {"tile-data": {"file-data": {"_CFURLString": "file:///Applications/Ardia.app/"}}}
+    old = {"tile-data": {"file-data": {"_CFURLString": "file:///Applications/Cubit.app/"}}}
     once = pinned([old, other])
     assert once == [tile(), other] and pinned(once) == once
 

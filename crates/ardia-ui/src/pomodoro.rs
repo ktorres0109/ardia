@@ -135,7 +135,7 @@ fn tell_outside_the_app(phase: Phase) {
         return;
     }
     let script = format!(
-        "display notification \"{}\" with title \"Cubit\"",
+        "display notification \"{}\" with title \"Ardia\"",
         phase.done_message()
     );
     let _ = std::process::Command::new("/usr/bin/osascript")

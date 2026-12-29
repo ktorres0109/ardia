@@ -4,11 +4,11 @@ use ardia_state::TabId;
 use ardia_state::omnibox::url::display_host;
 use ardia_state::tabs::Tab;
 use ardia_theme::layout::panel;
-use ardia_theme::tokens::space;
+use ardia_theme::tokens::{radius, space};
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*};
 
 use crate::msg::{FindMsg, MenuTarget, Msg};
-use crate::primitives::controls::{PillButton, StepperButton, TextButton, TextLook, glass_panel};
+use crate::primitives::controls::{ButtonKind, IconButton, PushButton};
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::Icon;
 use crate::primitives::tokens::type_size;
@@ -19,23 +19,24 @@ use crate::site::model::{
 };
 use crate::site::parts::{
     Chip, Click, ExtensionCell, HIDDEN_ELEMENTS_WIDTH, PanelRow, SECTION_GAP, SECTION_TOP,
-    SETTING_BADGE, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_WIDTH, action_tile, caution, chip_button,
-    emit_click, extension_tile, grid_columns, more_button, panel_header, panel_separator,
-    section_label, setting_row, tile_grid, tile_row,
+    SETTING_BADGE, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_BAR, ZOOM_WIDTH, action_tile, caution,
+    chip_button, click, emit_click, extension_tile, grid_columns, more_button, panel_header,
+    panel_separator, section_label, setting_row, tile_grid, tile_row,
 };
 use crate::site::menus::SiteMenu;
 use crate::site::prompts::PromptPlace;
+use crate::site::seat::PanelPlace;
 use crate::site::spec::{PanelSpec, Run, panel_spec};
 use crate::site::{PageSurface, SiteMsg, SiteUi};
 use crate::window::chrome::Chrome;
+use ardia_theme::tokens::{bar_button, icon_button};
 
 pub const MINE_SITE_EXTRAS: bool = !cfg!(test);
 pub const PAGE_THEME: &str = "deonmbhpcodlmondanmbiphkpjledaai";
 // mine: the built-in privacy feature; its popup holds the security levels.
 pub const SECURITY: &str = "eakkagldaapmopjobijhpehcedidmeag";
-pub const HIDE_SHORTS: &str = "caildndgpdcmfgoofmdgojmankmhegfe";
 pub const DOCUMENT_LOOKS: [(&str, &str); 4] = [
-    ("auto", "Auto (follows Cubit)"),
+    ("auto", "Auto (follows Ardia)"),
     ("light", "Light"),
     ("dark", "Dark"),
     ("warm", "Warm"),
@@ -45,7 +46,7 @@ pub fn document_look_label(look: &str) -> (&'static str, &'static str) {
     let title = DOCUMENT_LOOKS
         .iter()
         .find(|(id, _)| *id == look)
-        .map_or("Auto (follows Cubit)", |(_, title)| *title);
+        .map_or("Auto (follows Ardia)", |(_, title)| *title);
     let icon = if look == "dark" { "moon.fill" } else { "moon" };
     (icon, title)
 }
@@ -89,10 +90,6 @@ fn built_in_row(
             extension,
         ))
         .into_any_element()
-}
-
-pub fn is_youtube(url: &str) -> bool {
-    url.starts_with("https://www.youtube.com/") || url.starts_with("https://m.youtube.com/")
 }
 
 pub fn is_youtube_video(url: &str) -> bool {
@@ -340,22 +337,22 @@ pub fn zoom_stepper(c: &Chrome, tab: &Tab) -> AnyElement {
         .items_center()
         .gap(px(space::XS))
         .child(
-            StepperButton::new(
-                "site-zoom-out",
-                Icon::Minus,
-                with_hint("Zoom Out", "zoomOut"),
-                p,
-            )
-            .on_click(step(-1)),
+            div().debug_selector(|| "site-zoom-out".into()).child(
+                IconButton::new("site-zoom-out", Icon::Minus, p)
+                    .size(icon_button::L)
+                    .glyph(bar_button::ICON_GLYPH)
+                    .tooltip(with_hint("Zoom Out", "zoomOut"), p)
+                    .on_click(step(-1)),
+            ),
         )
         .child(
-            StepperButton::new(
-                "site-zoom-in",
-                Icon::Plus,
-                with_hint("Zoom In", "zoomIn"),
-                p,
-            )
-            .on_click(step(1)),
+            div().debug_selector(|| "site-zoom-in".into()).child(
+                IconButton::new("site-zoom-in", Icon::Plus, p)
+                    .size(icon_button::L)
+                    .glyph(bar_button::ICON_GLYPH)
+                    .tooltip(with_hint("Zoom In", "zoomIn"), p)
+                    .on_click(step(1)),
+            ),
         )
         .into_any_element()
 }
@@ -375,19 +372,24 @@ fn extensions_section(c: &Chrome, spec: &PanelSpec, columns: usize) -> Vec<AnyEl
                     dimmed: false,
                     menu: item.menu.clone(),
                 },
-                emit_click(c, item.msgs.clone()),
+                click({
+                    let emit = c.emit.clone();
+                    let msgs = item.msgs.clone();
+                    move |event, window, cx| {
+                        let anchor = crate::popovers::extensions::point_anchor(event.position());
+                        for msg in msgs.iter().cloned() {
+                            emit.send(msg.at_extension_anchor(anchor), window, cx);
+                        }
+                    }
+                }),
             )
         })
         .collect();
     let manage = div()
         .debug_selector(|| "site-extensions-manage".into())
         .child(
-            TextButton::new("site-extensions-manage", "Manage", c.p)
-                .look(TextLook::Link)
-                .pad(0.)
-                .pad_y(0.)
-                .height(crate::primitives::tokens::line_height::caption())
-                .text_size(ardia_theme::tokens::TypeSize::Caption)
+            PushButton::new("site-extensions-manage", "Manage", c.p)
+                .kind(ButtonKind::Link)
                 .on_click({
                     let click = emit_click(c, spec.manage.clone());
                     move |event, window, cx| click(event, window, cx)
@@ -407,18 +409,12 @@ fn run_click(c: &Chrome, run: &Run) -> Click {
     }
 }
 
-pub struct PanelPlace {
-    pub left: f32,
-    pub top: f32,
-    pub from_right: bool,
-}
-
 pub fn site_controls_panel(
     c: &Chrome,
     ui: &SiteUi,
     tab: &Tab,
     data: &SitePanel,
-    place: PanelPlace,
+    max_height: f32,
 ) -> AnyElement {
     let p = c.p;
     let spec = panel_spec(c, ui, tab, data);
@@ -521,15 +517,12 @@ pub fn site_controls_panel(
     }
     let look = connection_look(spec.level, p.destructive);
     body.push(
-        div()
-            .mx(px(space::XL))
+        crate::primitives::list::divider(p, false, panel::INSET)
             .mt(px(if spec.rows.is_some() {
                 space::M
             } else {
                 space::XL
             }))
-            .h(px(0.5))
-            .bg(p.divider)
             .into_any_element(),
     );
     body.push(
@@ -549,7 +542,6 @@ pub fn site_controls_panel(
                     title: look.chip.into(),
                     color: look.color,
                     open: false,
-                    quiet: false,
                     tooltip: Some("Connection Details".into()),
                 },
                 Some(menu_click(c, spec.connection.clone())),
@@ -558,10 +550,14 @@ pub fn site_controls_panel(
             .into_any_element(),
     );
     let content = div().flex().flex_col().pt(px(panel::INSET)).children(body);
-    let panel = glass_panel("site-controls", c.look.glass, panel::RADIUS, p)
+    p.popover_panel("site-controls", radius::card())
         .debug_selector(|| "site-controls".into())
+        .when(c.look.glass, |panel| {
+            panel.p(px(crate::primitives::controls::POPOVER_BORDER))
+        })
         .w(px(SITE_PANEL_WIDTH))
-        .max_h(px(c.layout.height - place.top - panel::POPOVER_MARGIN))
+        .max_w_full()
+        .max_h(px(max_height))
         .flex()
         .flex_col()
         .text_color(p.text)
@@ -572,12 +568,7 @@ pub fn site_controls_panel(
                 .overflow_y_scroll()
                 .track_scroll(&ui.controls_scroll)
                 .child(content),
-        );
-    div()
-        .absolute()
-        .left(px(place.left))
-        .top(px(place.top))
-        .child(panel)
+        )
         .into_any_element()
 }
 
@@ -610,7 +601,7 @@ fn menu_click(c: &Chrome, target: MenuTarget) -> Click {
 
 pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyElement {
     let p = c.p;
-    let bar = 48.0;
+    let bar = ZOOM_BAR;
     let emit_in = c.emit.clone();
     let row = div()
         .id("site-zoom-panel-row")
@@ -634,24 +625,114 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
         )
         .child(zoom_stepper(c, tab))
         .child(
-            PillButton::new("site-zoom-panel-reset", "Reset", p).on_click(c.emit.click(
-                Msg::Zoom {
-                    tab: tab.id.clone(),
-                    step: 0,
-                },
-            )),
+            div()
+                .debug_selector(|| "site-zoom-panel-reset".into())
+                .child(
+                    PushButton::new("site-zoom-panel-reset", "Reset", p).on_click(c.emit.click(
+                        Msg::Zoom {
+                            tab: tab.id.clone(),
+                            step: 0,
+                        },
+                    )),
+                ),
         );
-    let panel = glass_panel("site-zoom-panel", p.glass, panel::RADIUS, p)
+    let panel = p
+        .command_panel("site-zoom-panel", radius::card())
         .debug_selector(|| "site-zoom-panel".into())
         .w(px(ZOOM_WIDTH))
         .text_color(p.text)
         .child(row);
     let _ = ui;
-    div()
-        .absolute()
-        .left(px(place.left))
-        .top(px(place.top))
-        .child(panel)
+    place.hold(panel)
+}
+
+pub const LOOK_WIDTH: f32 = 240.0;
+
+pub fn look_panel(c: &Chrome, tab: &Tab) -> AnyElement {
+    let p = c.p;
+    let website = model::site_origin(&tab.url).is_some();
+    let hidden = c
+        .host
+        .site_panel(&tab.id)
+        .hidden
+        .map_or(0, |list| list.elements.len());
+    let row = |id: &'static str, title: &'static str, icon: &'static str, msg: Msg| {
+        PanelRow::new(id, title)
+            .icon(icon)
+            .on_click(close_then(c, vec![msg]))
+            .render(c)
+    };
+    let panel = p
+        .popover_panel("mine-look", radius::card())
+        .debug_selector(|| "mine-look".into())
+        .w(px(LOOK_WIDTH))
+        .flex()
+        .flex_col()
+        .py(px(panel::ROW_INSET))
+        .text_color(p.text);
+    let panel = if website {
+        let hide = if c.host.hiding_element(&tab.id) {
+            "Stop Hiding"
+        } else {
+            "Hide Something…"
+        };
+        panel
+            .child(row(
+                "look-dark",
+                "Dark Mode…",
+                "moon",
+                Msg::Extension {
+                    tab: tab.id.clone(),
+                    extension: PAGE_THEME.to_owned(),
+                },
+            ))
+            .child(row(
+                "look-boost",
+                "Colors and Fonts…",
+                "paintbrush",
+                Msg::command("boostThisSite:look"),
+            ))
+            .child(row("look-hide", hide, "eye.slash", Msg::command("hideElement")))
+            .when(hidden > 0, |this| {
+                this.child(panel_separator(c)).child(row(
+                    "look-restore",
+                    "Bring Back Everything Hidden",
+                    "eye",
+                    Msg::command("showHiddenElements"),
+                ))
+            })
+    } else {
+        panel.child(
+            div()
+                .px(px(panel::INSET))
+                .py(px(space::M))
+                .text_size(px(type_size::small()))
+                .text_color(p.text_secondary)
+                .child("Open a website to change how it looks"),
+        )
+    };
+    panel.into_any_element()
+}
+
+pub fn video_panel(c: &Chrome, tab: &Tab) -> AnyElement {
+    let p = c.p;
+    let row = |id: &'static str, title: &'static str, icon: &'static str, msg: Msg| {
+        PanelRow::new(id, title)
+            .icon(icon)
+            .on_click(close_then(c, vec![msg]))
+            .render(c)
+    };
+    p.popover_panel("mine-video", radius::card())
+        .debug_selector(|| "mine-video".into())
+        .w(px(LOOK_WIDTH))
+        .flex()
+        .flex_col()
+        .py(px(panel::ROW_INSET))
+        .text_color(p.text)
+        .child(row("video-sharper", "Sharper Video…", "sparkles", Msg::command("videoEnhance")))
+        .child(row("video-sound", "Sound…", "slider.horizontal.3", Msg::command("soundEq")))
+        .child(row("video-stats", "Video Stats", "info.circle", Msg::command("statsOverlay")))
+        .child(row("video-pip", "Picture in Picture", "pip.enter", Msg::Pip(tab.id.clone())))
         .into_any_element()
 }
 
@@ -681,7 +762,7 @@ pub fn hidden_elements_panel(
             .icon("eye.slash")
             .tooltip(tip)
             .accessory(
-                PillButton::new(
+                PushButton::new(
                     gpui::ElementId::Name(format!("hidden-show:{}", element.filter).into()),
                     "Show",
                     p,
@@ -696,7 +777,8 @@ pub fn hidden_elements_panel(
         })
         .collect();
     let all: Vec<String> = elements.iter().map(|e| e.filter.clone()).collect();
-    let panel = glass_panel("site-hidden-elements", c.look.glass, panel::RADIUS, p)
+    let panel = p
+        .popover_panel("site-hidden-elements", radius::card())
         .debug_selector(|| "site-hidden-elements".into())
         .w(px(HIDDEN_ELEMENTS_WIDTH))
         .flex()
@@ -753,12 +835,7 @@ pub fn hidden_elements_panel(
                     .render(c),
             )
         });
-    div()
-        .absolute()
-        .left(px(place.left))
-        .top(px(place.top))
-        .child(panel)
-        .into_any_element()
+    place.hold(panel)
 }
 
 pub fn site_button_place(place: &PromptPlace, width: f32) -> PanelPlace {
@@ -766,6 +843,8 @@ pub fn site_button_place(place: &PromptPlace, width: f32) -> PanelPlace {
     PanelPlace {
         left,
         top,
+        drop: 0.0,
+        bottom: top,
         from_right: place.anchor.url_left.is_some() || place.anchor.sidebar_right,
     }
 }
@@ -796,22 +875,6 @@ fn mine_action_tiles(c: &Chrome, tab: &Tab, web: bool) -> Vec<AnyElement> {
             false,
             close_then(c, vec![Msg::command("captureFullPage")]),
         ));
-        if MINE_SITE_EXTRAS {
-            let host = c.host.clone();
-            let later = tab.id.clone();
-            let close = close_then(c, Vec::new());
-            tiles.push(action_tile(
-                c,
-                "site-later",
-                "books.vertical",
-                "Save for Later",
-                false,
-                Rc::new(move |event, window, cx| {
-                    close(event, window, cx);
-                    host.library_save(later.clone(), false);
-                }),
-            ));
-        }
     }
     if is_youtube_video(&tab.url) {
         tiles.push(transcript_tile(c, tab));
@@ -826,6 +889,46 @@ fn mine_site_rows(c: &Chrome, tab: &Tab, data: &SitePanel) -> Vec<AnyElement> {
     let url = &tab.url;
     let web = model::site_origin(url).is_some();
     let mut body = Vec::new();
+    if MINE_SITE_EXTRAS && let Some(host) = crate::boosts::boost_host(tab) {
+        let on = c.state.boosts_of(&tab.profile_id).iter().filter(|boost| boost.enabled && boost.matches_host(&host)).count();
+        body.push(setting_row(
+            c,
+            "site-boosts-row",
+            "paintbrush.fill",
+            "Boosts",
+            if on == 0 { "Colors, fonts, size, zap and code".to_owned() } else { format!("{on} on for this site") },
+            on > 0,
+            Some(close_then(c, vec![Msg::command("boostThisSite")])),
+        ));
+    }
+    if MINE_SITE_EXTRAS && web {
+        body.push(setting_row(
+            c,
+            "site-hide-items",
+            "wand.and.stars",
+            "Hide Distracting Items",
+            "Click things on the page to hide them",
+            false,
+            Some(close_then(c, vec![Msg::command("hideElement")])),
+        ));
+    }
+    let hidden_count = data.hidden.as_ref().map_or(0, |list| list.elements.len());
+    if MINE_SITE_EXTRAS && hidden_count > 0 {
+        body.push(setting_row(
+            c,
+            "site-hidden-elements",
+            "eye.slash",
+            "Hidden Elements",
+            format!("{hidden_count} hidden · click to choose"),
+            true,
+            Some(close_then(
+                c,
+                vec![Msg::TogglePopover(ardia_state::windows::Popover::Custom(
+                    crate::site::render::HIDDEN_ELEMENTS_POPOVER.to_owned(),
+                ))],
+            )),
+        ));
+    }
     let trackers = if MINE_SITE_EXTRAS && data.blocker.is_some_and(|b| b.enabled && !b.allowed) {
         c.host.blocked_trackers(&tab.url)
     } else {
@@ -843,18 +946,6 @@ fn mine_site_rows(c: &Chrome, tab: &Tab, data: &SitePanel) -> Vec<AnyElement> {
             value,
             false,
             None,
-        ));
-    }
-    let hidden_count = data.hidden.as_ref().map_or(0, |list| list.elements.len());
-    if MINE_SITE_EXTRAS && hidden_count > 0 {
-        body.push(setting_row(
-            c,
-            "site-hidden-elements",
-            "eye.slash",
-            "Hidden Elements",
-            format!("{hidden_count} hidden · click to bring back"),
-            true,
-            Some(close_then(c, vec![Msg::command("showHiddenElements")])),
         ));
     }
     if web {
@@ -963,14 +1054,6 @@ fn mine_site_rows(c: &Chrome, tab: &Tab, data: &SitePanel) -> Vec<AnyElement> {
                 })),
             ));
         }
-    }
-    if is_youtube(url) {
-        body.push(built_in_row(
-            c,
-            tab,
-            HIDE_SHORTS,
-            ("eye.slash", "Hide Shorts", "YouTube distractions"),
-        ));
     }
     body
 }

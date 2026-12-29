@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::coordinator::AppCoordinator;
 
 const READ: &str =
-    r#"post("result", JSON.stringify(String(document.documentElement.dataset.cubitTheme || "")))"#;
+    r#"post("result", JSON.stringify(String(document.documentElement.dataset.ardiaTheme || "")))"#;
 
 const LOOK_FILE: &str = "mine-document-look.txt";
 const LOOKS: [&str; 4] = ["auto", "light", "dark", "warm"];
@@ -187,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn mine_a_document_look_choice_overrides_cubits_appearance() {
+    fn mine_a_document_look_choice_overrides_ardias_appearance() {
         assert_eq!(super::document_filter("auto", true), super::DARK);
         assert_eq!(super::document_filter("auto", false), "");
         assert_eq!(super::document_filter("light", true), "");

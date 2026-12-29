@@ -28,17 +28,17 @@ fn parts() -> String {
     .join("\n;")
 }
 
-const TOGGLE: &str = r#"document.dispatchEvent(new CustomEvent("cubit-docs-toggle"));
+const TOGGLE: &str = r#"document.dispatchEvent(new CustomEvent("ardia-docs-toggle"));
 let on = false;
-try { on = (JSON.parse(localStorage.getItem("cubit-docs")) || {}).enabled === true; } catch (_) {}
+try { on = (JSON.parse(localStorage.getItem("ardia-docs")) || {}).enabled === true; } catch (_) {}
 post("result", String(!on));"#;
 const STATE: &str = r#"let on = false;
-try { on = (JSON.parse(localStorage.getItem("cubit-docs")) || {}).enabled === true; } catch (_) {}
+try { on = (JSON.parse(localStorage.getItem("ardia-docs")) || {}).enabled === true; } catch (_) {}
 post("result", String(on));"#;
 
 static SCRIPT: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "(() => {{\nif (document.documentElement.dataset.cubitDocsRan) return;\ndocument.documentElement.dataset.cubitDocsRan = \"1\";\nwindow.__cubitDocsCss = {};\n{}\n}})();",
+        "(() => {{\nif (document.documentElement.dataset.ardiaDocsRan) return;\ndocument.documentElement.dataset.ardiaDocsRan = \"1\";\nwindow.__ardiaDocsCss = {};\n{}\n}})();",
         serde_json::to_string(asset!("docs/styles.css")).unwrap_or_else(|_| "\"\"".to_owned()),
         parts()
     )
@@ -116,7 +116,7 @@ impl AppCoordinator {
         let read = self.evaluate_page_within(&state_tab, STATE, Duration::from_secs(2));
         let me = self.weak();
         self.spawn(async move {
-            crate::reader::evaluate_in_world(engine.as_ref(), engine_tab, None, SCRIPT.as_str()).await;
+            crate::page_world::evaluate_in_world(engine.as_ref(), engine_tab, None, crate::reader::READER, SCRIPT.as_str()).await;
             let on = read.await.and_then(crate::mine_kit::posted::<bool>);
             if let (Some(on), Some(me)) = (on, me.upgrade()) {
                 ON.lock().unwrap().insert(state_tab, on);
@@ -138,7 +138,7 @@ mod tests {
         assert!(!docs_site("https://evil.example/claude.ai"));
         assert!(!docs_site("http://claude.ai/"));
         assert!(!docs_site("https://docs.google.com/"));
-        assert!(SCRIPT.starts_with("(() => {\nif (document.documentElement.dataset.cubitDocsRan) return;"));
+        assert!(SCRIPT.starts_with("(() => {\nif (document.documentElement.dataset.ardiaDocsRan) return;"));
         assert!(SCRIPT.ends_with("\n})();"));
         for script in [TOGGLE, STATE] {
             assert!(crate::page_script::posts_its_result(script));

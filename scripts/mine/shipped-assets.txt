@@ -5,4 +5,5 @@ docs
 docview
 markdown
 reader
+transcript
 video

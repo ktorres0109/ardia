@@ -11,7 +11,7 @@ use crate::coordinator::AppCoordinator;
 /// Odd while the overlay is on. A loop ends as soon as this moves on from its own number.
 static TURN: AtomicU64 = AtomicU64::new(0);
 
-const CLEAR: &str = r#"delete document.documentElement.dataset.cubitNet; post("result", "true")"#;
+const CLEAR: &str = r#"delete document.documentElement.dataset.ardiaNet; post("result", "true")"#;
 
 #[derive(Clone, Copy)]
 struct Count {
@@ -74,7 +74,7 @@ fn sample(before: Option<Count>) -> (Value, Option<Count>) {
 
 fn show(net: &Value) -> String {
     let text = Value::String(net.to_string());
-    format!(r#"document.documentElement.dataset.cubitNet = {text}; post("result", "true")"#)
+    format!(r#"document.documentElement.dataset.ardiaNet = {text}; post("result", "true")"#)
 }
 
 impl AppCoordinator {

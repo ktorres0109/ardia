@@ -72,7 +72,7 @@ fn bookmark_owners(state: &BrowserState, key: &str) -> Vec<String> {
     state
         .profile_order
         .iter()
-        .filter(|p| !p.is_incognito() && state.engine_profile(p) == key)
+        .filter(|p| !p.is_incognito() && state.webkit_store(p) == key)
         .map(|p| p.to_string())
         .collect()
 }

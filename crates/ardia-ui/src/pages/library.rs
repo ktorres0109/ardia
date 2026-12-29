@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use super::history_model::host_label;
 use super::links::{OpenMode, open_url};
-use super::shell::{PAGE_WIDTH, empty_state, page_frame_with, page_header, search_field};
+use crate::primitives::list::empty_state;
+use super::shell::{PAGE_WIDTH, page_frame_with, page_header, search_field};
 use crate::host::UiHost;
 use crate::look::Palette;
 use crate::primitives::icons::{Icon, icon};
@@ -32,6 +33,9 @@ pub struct LibraryItem {
     pub cite: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub highlights: Vec<String>,
+    /// The space it was archived in; empty for items from before spaces were told apart.
+    #[serde(default)]
+    pub space: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,7 +181,7 @@ impl RenderOnce for LibraryPage {
             }));
         let header = page_header(
             "Library",
-            Some(div().w_full().child(search.clone()).into_any_element()),
+            Some(div().w_full().child(search.clone())),
             Some(chips.into_any_element()),
             &p,
         );
@@ -189,8 +193,9 @@ impl RenderOnce for LibraryPage {
                 } else {
                     "Nothing matches"
                 },
+                None,
                 &p,
-            )
+            ).into_any_element()
         } else {
             let today = today_start_ms(ardia_state::store::now_ms() as i64);
             let mut rows: Vec<AnyElement> = Vec::new();
@@ -420,6 +425,7 @@ mod tests {
             note: String::new(),
             cite: None,
             highlights: Vec::new(),
+            space: String::new(),
         }
     }
 

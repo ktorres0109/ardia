@@ -6,12 +6,14 @@ use crate::splits::{SplitSlot, SplitView};
 use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+mod whole_closes;
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_CLOSED_WINDOWS: usize = 10;
 pub const MAX_CLOSED_GROUPS: usize = 20;
-pub const PURGED_AFTER_MS: Millis = 7 * ardia_browsing_core::history::DAY_MS;
-pub const MAX_CLEANED: usize = 100;
+/// mine: a week upstream; the Library's Archive lists the cleaned-up tabs.
+pub const PURGED_AFTER_MS: Millis = 30 * ardia_browsing_core::history::DAY_MS;
+pub const MAX_CLEANED: usize = 300;
 
 fn tab_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ClosedKind, D::Error> {
     let _ = Value::deserialize(deserializer)?;
@@ -524,8 +526,7 @@ impl ClosedLists {
 
     pub fn push_tabs(&mut self, entries: impl IntoIterator<Item = ClosedTab>) {
         self.tabs.extend(entries);
-        let over = self.tabs.len().saturating_sub(MAX_CLOSED_TABS);
-        self.tabs.drain(..over);
+        whole_closes::trim(&mut self.tabs);
     }
 
     pub fn push_cleaned_batch(
@@ -946,12 +947,14 @@ mod tests {
             c.closed_at = at;
             c
         };
-        lists.push_tabs((0..60).map(|i| closed(&format!("c{i}"), i)));
+        let pushed = MAX_CLOSED_TABS as Millis + 10;
+        lists.push_tabs((0..pushed).map(|i| closed(&format!("c{i}"), i)));
         assert_eq!(lists.tabs.len(), MAX_CLOSED_TABS);
         assert_eq!(lists.tabs[0].id.as_str(), "c10");
-        assert_eq!(lists.newest(|_| true).unwrap().id().as_str(), "c59");
-        assert!(lists.remove("c59"));
-        assert!(!lists.remove("c59"));
+        let newest = format!("c{}", pushed - 1);
+        assert_eq!(lists.newest(|_| true).unwrap().id().as_str(), newest);
+        assert!(lists.remove(&newest));
+        assert!(!lists.remove(&newest));
         lists.cleaned_tabs.push(closed("old", 0));
         lists.purge_week_old(PURGED_AFTER_MS + 1);
         assert!(lists.cleaned_tabs.is_empty());

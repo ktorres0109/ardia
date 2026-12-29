@@ -85,6 +85,7 @@ pub fn kind_of(url: &str, scholarly: bool) -> &'static str {
     }
 }
 
+/// shortcut: one entry per address, so archiving it in a second space moves it there; key on both if that bites.
 pub fn upsert(mut items: Vec<LibraryItem>, item: LibraryItem) -> Vec<LibraryItem> {
     items.retain(|kept| kept.url != item.url);
     items.insert(0, item);
@@ -96,10 +97,10 @@ pub fn upsert(mut items: Vec<LibraryItem>, item: LibraryItem) -> Vec<LibraryItem
 pub const PAINT_HIGHLIGHTS: &str = r#"const painted = (() => {
   const quotes = %QUOTES%;
   if (typeof Highlight === 'undefined' || !document.body || !CSS.highlights) return 0;
-  if (!document.getElementById('cubit-hl-style')) {
+  if (!document.getElementById('ardia-hl-style')) {
     const style = document.createElement('style');
-    style.id = 'cubit-hl-style';
-    style.textContent = '::highlight(cubit-hl){background-color:rgba(255,214,10,.5);color:inherit}';
+    style.id = 'ardia-hl-style';
+    style.textContent = '::highlight(ardia-hl){background-color:rgba(255,214,10,.5);color:inherit}';
     (document.head || document.documentElement).append(style);
   }
   const nodes = [];
@@ -136,7 +137,7 @@ pub const PAINT_HIGHLIGHTS: &str = r#"const painted = (() => {
     range.setEnd(endNode, endOffset + 1);
     ranges.push(range);
   }
-  CSS.highlights.set('cubit-hl', new Highlight(...ranges));
+  CSS.highlights.set('ardia-hl', new Highlight(...ranges));
   return ranges.length;
 })();
 post("result", String(painted));"#;
@@ -186,6 +187,10 @@ impl AppCoordinator {
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
         };
+        if listed.profile_id.is_incognito() {
+            self.mine_toast(listed.window_id.clone(), "Private tabs can't be archived", "eye.slash");
+            return;
+        }
         let url = saved_url(&listed.url);
         if !(url.starts_with("https://")
             || url.starts_with("http://")
@@ -194,6 +199,7 @@ impl AppCoordinator {
             return;
         }
         let (window, title) = (listed.window_id.clone(), listed.title.clone());
+        let space = listed.profile_id.to_string();
         let closing = then_close.then(|| tab.clone());
         let read = self.evaluate_page_within(tab, crate::mine_cite::READ, Duration::from_secs(3));
         let me = self.weak();
@@ -230,6 +236,7 @@ impl AppCoordinator {
                 note: String::new(),
                 cite,
                 highlights: Vec::new(),
+                space,
             };
             let url = item.url.clone();
             let saved = update(&ITEMS, &data_dir, |items| {
@@ -243,7 +250,7 @@ impl AppCoordinator {
             if !saved {
                 me.mine_toast(
                     window,
-                    "Couldn't save to Library",
+                    "Couldn't archive this tab",
                     "exclamationmark.triangle",
                 );
                 return;
@@ -262,7 +269,7 @@ impl AppCoordinator {
             {
                 log::warn!("[library] the saved tab didn't close: {problem:?}");
             }
-            me.mine_toast(window, "Saved to Library", "books.vertical");
+            me.mine_toast(window, "Archived", "archivebox");
         });
     }
 
@@ -272,6 +279,9 @@ impl AppCoordinator {
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
         };
+        if listed.profile_id.is_incognito() {
+            return;
+        }
         let Some(data_dir) = self.config().data_dir.clone() else {
             return;
         };
@@ -296,6 +306,7 @@ impl AppCoordinator {
                         note: String::new(),
                         cite: None,
                         highlights: Vec::new(),
+                        space: listed.profile_id.to_string(),
                     },
                 );
             }
@@ -390,6 +401,7 @@ mod tests {
             note: String::new(),
             cite: None,
             highlights: Vec::new(),
+            space: String::new(),
         }
     }
 
@@ -417,7 +429,7 @@ mod tests {
         assert_eq!(kind_of("https://x.example/paper.PDF?dl=1", false), "paper");
         assert_eq!(
             kind_of(
-                "https://bcourses.berkeley.instructure.com/courses/1/files/2",
+                "https://bcourses.example.instructure.com/courses/1/files/2",
                 false
             ),
             "paper"

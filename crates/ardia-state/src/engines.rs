@@ -398,7 +398,8 @@ pub fn typed_navigation_engine(state: &BrowserState, tab: &Tab, url: &str) -> Pa
     if let Some(chosen) = chosen_engine(&state.settings, url) {
         return chosen;
     }
-    if !tab.url.is_empty() || tab.page.navigation().is_some() {
+    let here = current_url(tab);
+    if !here.is_empty() && site_of(here) == site_of(url) {
         tab_engine(state, tab.id.as_str())
     } else {
         default_engine(&state.settings)
@@ -581,6 +582,39 @@ mod tests {
         assert!(can_switch_engine("file:///tmp/a.html"));
         assert!(!can_switch_engine("https://chrome.google.com/webstore"));
         assert!(!can_switch_engine("about:blank"));
+    }
+
+    #[test]
+    fn mine_an_address_typed_over_a_webkit_site_goes_back_to_the_usual_engine() {
+        use crate::actions::Action;
+        let mut state = BrowserState::from_session(
+            crate::persistence::session::SessionData::fresh(crate::persistence::session::LoadOptions::default()),
+            1,
+        );
+        std::sync::Arc::make_mut(&mut state.settings).website_engines.insert("https://genius.com".into(), PageEngine::Webkit);
+        let ids = crate::ids::IdGen::with_launch("typed");
+        let open = Action::OpenWindow {
+            kind: crate::windows::WindowKind::Main,
+            profile: None,
+            url: Some("https://genius.com/".into()),
+            frame: None,
+        };
+        let made = state.apply(open, 2, &ids).unwrap();
+        let mut tab = Tab::clone(state.tab(made.tab.clone().unwrap().as_str()).unwrap());
+        assert_eq!(page_engine_of(&state, &tab), PageEngine::Webkit);
+        let plain = "https://en.wikipedia.org/";
+        assert_eq!(typed_navigation_engine(&state, &tab, plain), PageEngine::Chromium);
+        tab.url = "https://genius.com/".into();
+        tab.page.request(plain);
+        tab.live.navigation = Some(plain.into());
+        assert_eq!(typed_navigation_engine(&state, &tab, plain), PageEngine::Chromium);
+        assert_eq!(typed_navigation_engine(&state, &tab, "https://genius.com/a"), PageEngine::Webkit);
+        tab.url = plain.into();
+        tab.engine = Some(PageEngine::Webkit);
+        tab.page = Default::default();
+        std::sync::Arc::make_mut(&mut state.tabs).insert(tab.id.clone(), std::sync::Arc::new(tab.clone()));
+        assert_eq!(typed_navigation_engine(&state, &tab, "https://en.wikipedia.org/b"), PageEngine::Webkit);
+        assert_eq!(typed_navigation_engine(&state, &tab, "https://example.com/"), PageEngine::Chromium);
     }
 
     #[test]

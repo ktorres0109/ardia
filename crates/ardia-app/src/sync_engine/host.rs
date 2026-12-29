@@ -23,7 +23,7 @@ impl MainThread for AppCoordinator {
     }
 
     fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
-        self.dispatch_action(action)
+        self.dispatch_from_sync(action)
     }
 
     fn profile_open(&self, profile: &ProfileId) -> bool {
@@ -38,6 +38,11 @@ impl MainThread for AppCoordinator {
     }
 
     fn bookmarks_read(&self, engine: &str) -> bool {
+        let own = self.store().read(|s| s.own_container_of_store(engine).is_some());
+        if own {
+            let there = self.store().read(|s| s.bookmarks.contains_key(engine));
+            return there && self.own_bookmarks_sound(engine);
+        }
         crate::bookmark_engine::engine_read(engine)
     }
 
@@ -83,17 +88,12 @@ impl MainThread for AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ardia_state::BrowserState;
-    use ardia_state::persistence::session::{LoadOptions, SessionData};
+
     use std::sync::{Arc, atomic::AtomicBool};
     use std::time::Duration;
 
     fn coordinator() -> Arc<AppCoordinator> {
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("sync-host"),
         ));
         let engine: Arc<dyn ardia_engine::BrowserEngine> =

@@ -12,7 +12,7 @@ use crate::window::layout::Rect;
 pub const STRIP: f32 = 6.0;
 const SLIDE: Duration = Duration::from_millis(180);
 const LINGER: Duration = Duration::from_millis(350);
-const APP_RULE: &str = "cubit-app-";
+const APP_RULE: &str = "ardia-app-";
 
 pub struct HoverBar {
     on_bar: bool,
@@ -158,7 +158,7 @@ mod tests {
             },
         };
         state.air_traffic = ardia_state::air_traffic::AirTrafficConfig {
-            rules: vec![rule("cubit-app-notion.so", "notion.so"), rule("mine", "example.com")],
+            rules: vec![rule("ardia-app-notion.so", "notion.so"), rule("mine", "example.com")],
             ..Default::default()
         }
         .into();

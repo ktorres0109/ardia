@@ -1,4 +1,4 @@
-//! mine: Screen Time. Counts seconds per site while the user uses Cubit; skips time an agent drives it.
+//! mine: Screen Time. Counts seconds per site while the user uses Ardia; skips time an agent drives it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -142,7 +142,7 @@ pub fn today_card(days: &Days, today: &str) -> serde_json::Value {
 pub fn new_tab_script(data_dir: Option<&Path>) -> String {
     let card = today_card(&days(data_dir), &today_key());
     format!(
-        "document.documentElement.dataset.cubitScreenTime = {};\ndocument.dispatchEvent(new CustomEvent(\"cubit-screentime\"));",
+        "document.documentElement.dataset.ardiaScreenTime = {};\ndocument.dispatchEvent(new CustomEvent(\"ardia-screentime\"));",
         serde_json::to_string(&card.to_string()).unwrap_or_else(|_| "\"null\"".to_owned())
     )
 }

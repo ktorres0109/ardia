@@ -261,11 +261,17 @@ Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq]
 
 - **Last writer wins per record** by hybrid logical clock. The HLC is
   `wall(ms, base 36, 9 digits).counter(4).device`, fixed width, so string comparison is clock
-  comparison and the device id breaks ties.
+  comparison and the device id breaks ties. If an entire stamp repeats, a deletion wins over
+  a live record, then the greater origin device id and sequence number win. Device ids compare
+  in UTF-16 order. Each device and sequence pair identifies one immutable log.
 - A deletion is a record with `v: null`, a tombstone.
 - Merging is a join: commutative, associative and idempotent. Devices converge whatever order
   files arrive in, and a file read twice changes nothing.
-- **Clock skew.** A clock never goes below the newest timestamp it has seen, so an edit made
+- **Clock skew.** A replica defers a stamp more than 30 days ahead. It merges valid neighbors,
+  keeps the vector below the deferred write, and retries the file when its earliest deferred stamp
+  enters range. A deferred file counts as pending so missing spaces cannot be treated as deleted
+  while a valid write waits. The retry cache lasts one process session. Malformed stamps leave the same gap
+  and wait until restart. A clock never goes below the newest timestamp it has accepted, so an edit made
   after seeing another device's edit is newer even if this Mac's clock is behind. Only truly
   concurrent edits are ordered by the (possibly skewed) wall clocks. A Mac whose clock is days
   ahead wins edits concurrent with it, but the next edit anywhere after it syncs wins again (tested).
@@ -329,6 +335,11 @@ Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq]
   in a rebase (tested in `packages/sync/src/scope.test.ts`, `state/sync/syncDataLoss.test.mjs` and
   `state/sync/settingEditsRebase.test.mjs`: an older session, a backup from the same launch, a rebase cut short, a
   setting changed before a crash).
+- **Desktop settings replay.** The session saves a per-setting choice revision with each explicit edit. A local
+  receipt pairs the revision with the exact sync record when startup queues it or when the store applies it.
+  The store checks the expected revision under the same lock as the replay write. A subsequent local edit keeps
+  its value and can publish even if the clock stood still or moved backward. Older time-only receipts still use
+  the saved choice time. Remote record ordering still uses the sync clock.
 - **Joining.** A scope set to wait for the other devices (`awaitRemote`: the app scope of a Mac
   that connected with a recovery phrase, and each profile scope it paired) joins once it has read
   a file from another device and nothing in it is still downloading or damaged, or a day after
@@ -343,7 +354,18 @@ Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq]
   ones still on their way). Local data is published before remote data is applied, so joining is a union: no
   local bookmark, visit or password is lost. Settings and profile names are the exception
   (`adoptRemoteOnJoin`): a joining Mac takes the synced values and doesn't publish its defaults
-  until it has read another device's file (`awaitRemote`). Data that existed before sync was
+  until it has read another device's file (`awaitRemote`). Pinned tabs, pinned groups and open tabs are keyed by each
+  computer's own tab and group ids, so a union would give a computer that joins with the same pins, groups and tabs a
+  second copy of each (#12569). Their adapters publish nothing until the profile scope has joined, and the joining
+  apply first lets each local pinned group, pin and open tab that has never synced take the key of an unclaimed
+  remote record for the same thing: a pinned group with the same name, a standalone pin with the same home page
+  (never the page it happens to show), a group member with the same page or home in the same group, an open tab with
+  the same page. Claims run before any pinned-area adapter applies, so a remote row or tile folder lands on the
+  claimed tab, and a claimed group keeps the members only this computer had, which then publish into it. Each record
+  and each local item is claimed at most once, only a computer joining another one claims, and nothing is deleted,
+  so a pin only one computer had is kept (tested for every overlap of two computers' pins and groups in
+  `crates/ardia-sync/src/join_claims_tests.rs`). Duplicates made by
+  earlier builds stay until removed by hand. Data that existed before sync was
   turned on (passwords, history) is published with its own creation time
   (`Clock.at(editedAt)`), so it doesn't beat a later edit made elsewhere.
 - **Version vectors.** `vv[device]` is the highest seq such that every file of that device up to
@@ -495,6 +517,7 @@ Profiles).
 | `pord:g:<group key>` | profile | `{ a }`: the pin key of the row a top-level pinned group follows in the pinned section, or `null` above every row | Since 0.2.40 rows and pinned groups share one order. The `pin:` records keep the older shape and order (tiles, then rows, then groups, each in the user's order), so Macs on older versions, which sort rows ahead of groups, find nothing to correct and never publish their sorted order back; the interleaving lives only in these records, which they don't read, own or tombstone (no key of theirs starts with `pord`). Applying sorts rows and groups by `pin:` and then puts each group after its row, so an older Mac's reorder among rows or among groups still comes through and the groups follow their rows; a group with no record, or whose row is gone, goes after the last row. Published from the profile's frontmost window, or from its parked pins when no window shows it, and applied to both. A record whose group hasn't arrived yet is kept, and so is one whose row isn't a row here yet: it is never republished while it waits, with no deadline and nothing read from the local clock. The row counts as arrived only as a row (a tile that another Mac turned into a row waits for its `pinrow:` marker), and the wait ends early only on evidence, newer than the order record, that the row stopped being one: its `pin:t:` tombstone, a `pin:t:` record putting it in a group, or a `pinrow:` marker saying it's a tile. Any other change to the row (its title, its icon) and anything older than the order record leave the wait alone. Meanwhile every group whose record names a row this Mac doesn't have goes after the last row, in `pin:` order, so Macs holding the same records show the same order; a group with no record at all keeps the place `pin:` gives it. Only an explicit local choice replaces it: moving a pinned group or row on this Mac (a drag, Move Up/Down, a menu command, pinning or unpinning into a place) marks the groups whose place among the rows changed as chosen (`order:<group>` in `pinChoices`; rows added or removed, sync's own changes and the waiting fallback never do), and the next sync republishes their records with a fresh timestamp and clears the mark. A row deleted for good, whose tombstone was compacted away, leaves its record waiting until someone moves the group. Known and accepted: a Mac that was away past tombstone retention gets that deletion from a snapshot, which leaves no tombstone, so it can't tell the departed row from one still on its way and keeps the group waiting after the last row, so the group can sit in a different place there than on Macs that saw the tombstone, until someone moves it (skipped test in state/sync/adapters.test.mjs). Only the group's own `pin:g:` tombstone removes a record, never not finding it (tested against a pre-0.2.40 adapter, 0.2.38, out-of-order delivery and parked pins) |
 | `pw:<origin>\n<username>` | profile | `{ o, u, p }` | see below |
 | `ext:<id>` | profile | an extension: `{ on, inc, pin }`, or `{ removed: true }` once the user removes it (older `ext:v:<id>` approval records are ignored and no longer published) | Chrome Web Store extensions only; see below |
+| `boost:<boost id>` | profile | a Boost without its id: `{ name, author, domain, subdomains, enabled, colors, font, size, textCase, zaps, css, js, modified }` | One record per Boost, last writer wins per Boost, so edits to two Boosts on two Macs both survive. Only for a profile that owns its data (not one that shares another's), and only while Settings › Sync › What Syncs › Boosts is on. A record that isn't a valid Boost is left alone and never applied (the app's check is looser than the engine's on hosts: an entry the engine refuses, such as a public suffix, makes it refuse the whole list until the Boost is removed); a Boost deleted on one Mac is a tombstone on the others. The profile's Boosts live in `boosts-<profile id>.json` (state/boosts), and applying a record rewrites that list, which the engine receives like any other change (`crates/ardia-sync/src/adapters/boosts.rs`; the shared UI's `state/sync/boostsAdapter.test.mjs` runs the same rules) |
 
 ### All open tabs
 
@@ -826,17 +849,12 @@ bookmark, settings, profile or group edit, and on Sync Now. A cycle:
       version or other permissions; pending installs (retried, changed, cancelled by a removal); older Macs keep the
       records through their snapshots; on a framework without the engine calls nothing is published or applied.
     - `companion/companion.test.ts`: the iPhone's adapters and cycle.
-  - `apps/phone/scripts/bundle-shared.mjs --check`: the iPhone's bundle of this code is up to date.
-  - `pnpm -C packages/sync run test:bundle`: `companion.test.ts` again, against that bundle instead of the sources, the way
-    Android's `compileDebugSyncBundle` runs it, so a name the tests import that the bundle's entry
-    (`companion/index.ts`) doesn't export fails here and not only in the Android build.
   - `scripts/legacy-migration-e2e.mjs`: the migration tool run end to end on a scratch install.
 - Rust core (`packages/core-rs`; the Mac app, the iPhone and Linux link it, Windows still has its own C++):
   `packages/core-rs/scripts/build-xcframework.sh` builds `ArdiaCoreRS.xcframework` (Mac, iPhone, simulator; release,
   `panic = abort`, RustCrypto) into `packages/sync/ios/Frameworks`, untracked. The `ArdiaSync` podspec runs it at
-  `pod install` and vendors it, `packages/sync/Package.swift` takes it as a `binaryTarget` (so `swift test`, `ArdiaKit`
-  and `PhoneSync` link it), the iPhone's Podfile runs it before Xcode resolves its packages, and `scripts/agent/build-app`,
-  `apps/phone/scripts/build-sim-app` and `release-ios` run it before building. It does nothing while its inputs'
+  `pod install` and vendors it, `packages/sync/Package.swift` takes it as a `binaryTarget` (so `swift test`
+  links it). It does nothing while its inputs'
   hash is unchanged. CI installs the toolchain with `.github/actions/core-rs-xcframework`. `ardia-sync-core` is this format and the recovery
   phrase once more, matching Swift byte for byte, behind `ardia-crypto` (RustCrypto under cargo, BoringSSL inside
   Chromium's GN build: [linux-port.md](../../scripts/linux/linux-port.md) › The Rust sync core in the engine build) and a C ABI in `ardia-ffi` (`include/ardia_core.h`; ownership, caps and error rules in

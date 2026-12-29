@@ -1,8 +1,8 @@
 // Link guard, main frame only: skips tracking redirect wrappers (Brave's debounce), sends AMP copies to the real
 // article (De-AMP), and puts a warning in front of plain http pages (HTTPS-Only), with Continue remembered per host.
 (() => {
-  if (window.__cubitGuard) return;
-  window.__cubitGuard = true;
+  if (window.__ardiaGuard) return;
+  window.__ardiaGuard = true;
 
   const WRAPPERS = [
     [/^(www\.)?google\.[a-z.]+$/, /^\/url$/, ["q", "url"]],
@@ -68,7 +68,7 @@
     if (!root || !(root.hasAttribute("amp") || root.hasAttribute("⚡"))) return;
     const canonical = document.querySelector('link[rel="canonical"]')?.href;
     if (!canonical || canonical === location.href || !/^https:\/\//.test(canonical)) return;
-    const key = "cubit-deamp:" + location.href;
+    const key = "ardia-deamp:" + location.href;
     try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, "1"); } catch {}
     location.replace(canonical);
   });
@@ -81,7 +81,7 @@
     || !host.includes(".");
   if (location.protocol !== "http:" || privateHost) return;
   let allowed = false;
-  try { allowed = localStorage.getItem("cubit-http-ok") === "1"; } catch {}
+  try { allowed = (localStorage.getItem("ardia-http-ok") || localStorage.getItem("cubit-http-ok")) === "1"; } catch {}
   if (allowed) return;
   window.stop();
   {
@@ -97,7 +97,7 @@ button{font:inherit;border:0;border-radius:10px;padding:9px 18px;cursor:pointer}
     document.querySelector("b").textContent = host;
     document.getElementById("back").onclick = () => (history.length > 1 ? history.back() : location.replace("about:blank"));
     document.getElementById("go").onclick = () => {
-      try { localStorage.setItem("cubit-http-ok", "1"); } catch {}
+      try { localStorage.setItem("ardia-http-ok", "1"); } catch {}
       location.reload();
     };
   }

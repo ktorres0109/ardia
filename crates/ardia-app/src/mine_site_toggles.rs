@@ -9,6 +9,9 @@ use crate::coordinator::AppCoordinator;
 
 const AWAKE: &str = "awake";
 const STYLE: &str = "style";
+const SUGGEST: &str = "suggest";
+
+static QUIET: crate::mine_kit::SiteSet = crate::mine_kit::SiteSet::new("mine-quiet-sites.json");
 
 /// The kept-awake list with this page's site added, or without every entry that covers it.
 pub fn flipped(mut sites: Vec<String>, url: &str) -> Vec<String> {
@@ -21,6 +24,15 @@ pub fn flipped(mut sites: Vec<String>, url: &str) -> Vec<String> {
 }
 
 impl AppCoordinator {
+    fn mine_site_host(&self, tab: &TabId) -> Option<String> {
+        crate::mine_forget::site_of(&self.store().snapshot().tab(tab.as_str())?.url)
+    }
+
+    pub(crate) fn mine_suggestion_hidden(&self, tab: &TabId) -> bool {
+        self.mine_site_host(tab)
+            .is_some_and(|host| QUIET.covers(self.config().data_dir.as_deref(), &host))
+    }
+
     pub(crate) fn mine_site_toggles(&self, tab: &TabId) -> Vec<SiteToggle> {
         let state = self.store().snapshot();
         let Some(listed) = state.tab(tab.as_str()) else {
@@ -46,6 +58,16 @@ impl AppCoordinator {
                 on,
             });
         }
+        if self.mine_site_host(tab).is_some() {
+            let on = !self.mine_suggestion_hidden(tab);
+            rows.push(SiteToggle {
+                id: SUGGEST,
+                icon: "sparkles",
+                title: "Smart Suggestions",
+                value: if on { "On" } else { "Hidden on this site" }.to_owned(),
+                on,
+            });
+        }
         rows
     }
 
@@ -65,6 +87,11 @@ impl AppCoordinator {
                 });
             }
             STYLE => self.mine_edit_style(&url),
+            SUGGEST => {
+                if let (Some(data), Some(host)) = (self.config().data_dir.clone(), self.mine_site_host(tab)) {
+                    QUIET.toggle(&data, &host);
+                }
+            }
             _ => {}
         }
     }

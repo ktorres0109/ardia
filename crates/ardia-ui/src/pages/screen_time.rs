@@ -10,7 +10,8 @@ use gpui::{
     Styled, Window, div, prelude::*,
 };
 
-use super::shell::{PAGE_WIDTH, empty_state, page_frame_with, page_header};
+use crate::primitives::list::empty_state;
+use super::shell::{PAGE_WIDTH, page_frame_with, page_header};
 use crate::host::UiHost;
 use crate::look::Palette;
 use crate::primitives::icons::Icon;
@@ -107,7 +108,7 @@ impl RenderOnce for ScreenTimePage {
             }));
         let header = page_header("Screen Time", None, Some(chips.into_any_element()), &p);
         let body = if list.is_empty() {
-            empty_state(Icon::Clock, "Time on each site shows up here", &p)
+            empty_state(Icon::Clock, "Time on each site shows up here", None, &p).into_any_element()
         } else {
             let count = list.len().min(SHOWN_SITES);
             let rows =
@@ -190,7 +191,7 @@ impl RenderOnce for ScreenTimePage {
                                 .text_size(px(crate::primitives::tokens::type_size::small()))
                                 .text_color(p.text_tertiary)
                                 .child(
-                                    "Only while you use Cubit; time an AI drives it is left out.",
+                                    "Only while you use Ardia; time an AI drives it is left out.",
                                 ),
                         )
                         .children(rows),

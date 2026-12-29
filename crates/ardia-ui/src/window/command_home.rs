@@ -18,6 +18,10 @@ pub const APP_MENU_COMMANDS: &[&str] = &[
 ];
 
 pub fn home(command: Command) -> CommandHome {
+    home_on(ardia_state::platform::Platform::current(), command)
+}
+
+pub fn home_on(platform: ardia_state::platform::Platform, command: Command) -> CommandHome {
     use Command::*;
     match command {
         Quit
@@ -35,7 +39,13 @@ pub fn home(command: Command) -> CommandHome {
         | CaptureVisiblePage
         | CaptureFullPage
         | SearchWithLittleArdia => CommandHome::App,
-        Undo | Redo if !cfg!(target_os = "macos") => CommandHome::App,
+        Undo | Redo
+            if ardia_state::platform::PlatformProfile::for_os(platform)
+                .capabilities
+                .app_handles_undo_redo() =>
+        {
+            CommandHome::App
+        }
         Undo | Redo | Cut | Copy | Paste | PasteAndMatchStyle | SelectAll => CommandHome::Platform,
         NewTab
         | NewWindow
@@ -54,11 +64,21 @@ pub fn home(command: Command) -> CommandHome {
         | CopyPageAsMarkdown
         | CopyMlaCitation
         | SaveForLater
+        | TogglePomodoro
+        | VideoEnhance
+        | SoundEq
+        | StatsOverlay
+        | ListenToPage
+        | CopyTranscript
+        | ForgetSiteWhenClosed
+        | AllowCopyPaste
+        | KeepSiteInSpace
         | FindInPage
         | FindNext
         | FindPrevious
         | HideElement
         | ShowHiddenElements
+        | BoostThisSite
         | Capture
         | SetAppearance
         | Reload
@@ -177,5 +197,32 @@ pub fn home(command: Command) -> CommandHome {
 }
 
 pub fn home_of(id: &str) -> Option<CommandHome> {
-    Command::parse_id(id).map(|(command, _)| home(command))
+    home_of_on(ardia_state::platform::Platform::current(), id)
+}
+
+pub fn home_of_on(platform: ardia_state::platform::Platform, id: &str) -> Option<CommandHome> {
+    Command::parse_id(id).map(|(command, _)| home_on(platform, command))
+}
+
+#[cfg(test)]
+mod mine_command_tests {
+    use super::*;
+
+    #[test]
+    fn mine_our_features_are_commands_the_window_runs() {
+        for id in [
+            "togglePomodoro",
+            "videoEnhance",
+            "soundEq",
+            "statsOverlay",
+            "listenToPage",
+            "copyTranscript",
+            "forgetSiteWhenClosed",
+            "allowCopyPaste",
+            "keepSiteInSpace",
+        ] {
+            let command = Command::from_key(id).expect(id);
+            assert_eq!(home(command), CommandHome::Window, "{id}");
+        }
+    }
 }

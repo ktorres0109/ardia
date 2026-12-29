@@ -6,21 +6,21 @@ const TEXTS = [["#ECECEC", "White"], ["#C8C8C8", "Soft gray"], ["#E6DAC4", "Warm
 const MODE = { auto: "Auto", dark: "Dark", theme: "Styled", filter: "Invert", off: "Off" };
 const PAPER = { white: "Google's white page with black text.", dim: "A soft gray, slightly warm page. Easier on the eyes at night.", dark: "Dark page with light text. Images in the document are inverted too." };
 const send = (m) => browser.runtime.sendMessage(m);
-const pretty = (names) => names.map((n) => n.replace(/ \(the user\)$/, "").replace(/^Cubit /, "")).join(", ");
+const pretty = (names) => names.map((n) => n.replace(/ \(the user\)$/, "").replace(/^Ardia /, "")).join(", ");
 let tab, s, scope = "all";
 
 // One line, plain words: what this page looks like right now.
 function status() {
   if (!s.enabled) return ["", "Off everywhere"];
   if (!s.web) return ["", "Websites only"];
-  if (s.kind === "none") return ["", "Off here"];
+  if (s.kind === "none") return ["", s.set === "off" ? "Off here" : "Light until 7 PM"];
   if (s.kind === "theme") return ["on", (s.set === "theme" ? "Styled: " : "Your style: ") + pretty(s.names)];
   if (s.kind === "filter") return ["on", "Inverted"];
   if (s.wasDark) return ["native", "Already dark"];
   return ["on", "Dark mode on"];
 }
 function describe(mode) {
-  if (mode === "auto") return s.set === "auto" && s.kind === "theme" ? "Uses your own style for this site." : "Dark mode, unless the site is already dark.";
+  if (mode === "auto") return s.set === "auto" && s.kind === "theme" ? "Uses your own style for this site." : "Light from 10 AM to 7 PM, then dark unless the site is already dark.";
   if (mode === "theme") return s.hasTheme ? "Catppuccin color theme made for this site." : "No color theme exists for this site.";
   return { dark: "Always dark, even over the site's own dark mode.", filter: "Simple color flip. Use it if dark mode breaks the page.", off: "Shows the site exactly as it is." }[mode];
 }
@@ -92,7 +92,7 @@ async function load() {
 }
 
 const CHAT = /^(chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com)$/;
-const DOCS_ON = `(() => { try { return (JSON.parse(localStorage.getItem("cubit-docs")) || {}).enabled === true; } catch (_) { return false; } })()`;
+const DOCS_ON = `(() => { try { return (JSON.parse(localStorage.getItem("ardia-docs")) || {}).enabled === true; } catch (_) { return false; } })()`;
 const inPage = (code) => new Promise((done) => {
   try { chrome.tabs.executeScript(tab.id, { code }, (r) => done(chrome.runtime.lastError || !r ? null : r[0])); } catch (_) { done(null); }
 });
@@ -106,7 +106,7 @@ async function loadDocs() {
   $("docs").checked = on;
 }
 $("docs").addEventListener("change", async () => {
-  await inPage(`document.dispatchEvent(new CustomEvent("cubit-docs-toggle"))`);
+  await inPage(`document.dispatchEvent(new CustomEvent("ardia-docs-toggle"))`);
   setTimeout(async () => { const on = await inPage(DOCS_ON); if (on !== null) $("docs").checked = on; }, 150);
 });
 

@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 mod chromium_proof;
+mod chromium_save;
 
 use super::site_sync::WebKitStoreBinding;
 use super::telemetry::{self, SiteDataCarry, SiteDataChromiumWrites, SiteDataSkip};
@@ -24,6 +25,7 @@ use crate::coordinator::AppCoordinator;
 use chromium_proof::{
     ChromiumDeletionProof, CookieWriteContext, filter_chromium_cookie_writes, restore_base_key,
 };
+use chromium_save::{record_shared_cookies, save_chromium_cookies};
 
 type ChromiumWritten = (u64, u64, u64, HashSet<String>, u64, u64);
 
@@ -651,6 +653,48 @@ fn parse_items(value: &Value) -> Option<StorageItems> {
 }
 
 impl AppCoordinator {
+    /// mine: clears a site in one space's storage only, when spaces share the engine profile. None: they don't.
+    fn clear_site_in_space(
+        &self,
+        engine: &Arc<dyn ardia_engine::BrowserEngine>,
+        dir: &str,
+        store: &str,
+        origin: &str,
+        reach: SiteReach,
+    ) -> Option<impl Future<Output = ardia_engine::EngineResult<Value>> + use<>> {
+        let state = self.store().snapshot();
+        let own = state.own_container_of_store(store);
+        let containers = match reach {
+            SiteReach::EveryContainer => state.containers_of_store(store)?,
+            SiteReach::OwnStorage => vec![own.clone()?],
+        };
+        let space = state.profiles.values().find(|p| p.webkit_store() == store)?;
+        let profile = self.engine_profile(&space.id);
+        let (engine, dir, origin) = (Arc::clone(engine), dir.to_owned(), origin.to_owned());
+        Some(async move {
+            let mut cleared = json!({ "storage": true, "cookies": 0 });
+            if own.is_none() {
+                cleared = Services::new(engine.as_ref(), &dir)
+                    .sites()
+                    .clear_data_in(&origin, false, false)
+                    .await?;
+            }
+            for container in containers {
+                let profile = profile.ok_or_else(|| {
+                    ardia_engine::EngineError::failed("the space has no open engine profile")
+                })?;
+                let kinds = [
+                    ardia_engine::BrowsingDataKind::SiteData,
+                    ardia_engine::BrowsingDataKind::Cache,
+                ];
+                engine
+                    .clear_container(profile, container.as_str(), &kinds, None, Some(&origin))
+                    .await?;
+            }
+            Ok(cleared)
+        })
+    }
+
     pub fn clear_one_site(
         &self,
         engine: Arc<dyn ardia_engine::BrowserEngine>,
@@ -660,9 +704,11 @@ impl AppCoordinator {
         reach: SiteReach,
     ) -> oneshot::Receiver<ardia_engine::EngineResult<Value>> {
         let (answer, reply) = oneshot::channel();
+        let change = self.begin_site_change();
         let settled = begin_site_data_clear(&carry_profile);
         let guard = SiteClearGuard(Some(carry_profile.clone()));
         let data_dir = self.config().data_dir.clone();
+        let in_space = self.clear_site_in_space(&engine, &dir, &carry_profile, &origin, reach);
         let host = web_origin(&origin)
             .map(|o| host_of_origin(&o))
             .unwrap_or_default();
@@ -671,10 +717,15 @@ impl AppCoordinator {
             let _guard = guard;
             let drained = settled.await;
             let off_the_record = carry_profile.contains('@');
-            let mut cleared = Services::new(engine.as_ref(), &dir)
-                .sites()
-                .clear_data_in(&origin, off_the_record, reach == SiteReach::EveryContainer)
-                .await;
+            let mut cleared = match in_space {
+                Some(clear) => clear.await,
+                None => {
+                    Services::new(engine.as_ref(), &dir)
+                        .sites()
+                        .clear_data_in(&origin, off_the_record, reach == SiteReach::EveryContainer)
+                        .await
+                }
+            };
             let mut wk_cookies = 0u64;
             let mut local_ok = drained;
             if let Ok(value) = cleared.as_mut() {
@@ -745,7 +796,7 @@ impl AppCoordinator {
                 }
             }
             drop(_guard);
-            let _ = answer.send(cleared);
+            let _ = answer.send(change.clear_icons(cleared).await);
         });
         reply
     }
@@ -802,7 +853,7 @@ impl AppCoordinator {
             .filter_map(|(tab, engine_tab)| {
                 let listed = state.tab(tab.as_str())?;
                 (!listed.is_incognito()
-                    && state.engine_profile(&listed.profile_id) == profile
+                    && state.webkit_store(&listed.profile_id) == profile
                     && tab_engine(&state, tab.as_str()) == PageEngine::Chromium)
                     .then(|| (engine_tab, web_origin(&listed.url)))
             })
@@ -813,7 +864,7 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         state.tabs.values().any(|tab| {
             !tab.is_incognito()
-                && state.engine_profile(&tab.profile_id) == profile
+                && state.webkit_store(&tab.profile_id) == profile
                 && web_origin(&tab.url).is_some_and(|o| site_of_host(&host_of_origin(&o)) == site)
                 && tab_engine(&state, tab.id.as_str()) == engine
                 && (super::page::has(&tab.id) || self.engine_tab(&tab.id).is_some())
@@ -825,7 +876,7 @@ impl AppCoordinator {
         let id = state
             .profiles
             .values()
-            .find(|p| p.engine_profile() == profile)
+            .find(|p| p.webkit_store() == profile)
             .map(|p| p.id.clone())?;
         self.service_profile_dir(&id)
     }
@@ -834,9 +885,7 @@ impl AppCoordinator {
         let (Some(engine), Some(dir)) = (self.engine(), self.profile_dir_of(profile)) else {
             return futures::future::ready(false).boxed_local();
         };
-        let reply = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .settings(origin);
+        let reply = self.site_rules(Services::new(engine.as_ref(), &dir), profile, origin);
         async move {
             reply
                 .await
@@ -945,22 +994,9 @@ impl AppCoordinator {
         if let Some(read) = WEBKIT_READ_FIXTURE.with(|fixture| fixture.borrow_mut().take()) {
             return read(completed, still);
         }
-        #[cfg(target_os = "macos")]
-        {
-            native::read_with_cookie_completion(
-                profile,
-                domains,
-                origins,
-                completed,
-                still,
-                move || liveness.has_foreground_waiter(),
-            )
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (profile, domains, origins, completed, still, liveness);
-            futures::future::ready(None).boxed_local()
-        }
+        read_with_cookie_completion(profile, domains, origins, completed, still, move || {
+            liveness.has_foreground_waiter()
+        })
     }
 
     async fn read_webkit_with_grants(
@@ -1012,15 +1048,7 @@ impl AppCoordinator {
         if let Some(write) = WEBKIT_WRITE_FIXTURE.with(|fixture| fixture.borrow_mut().take()) {
             return write(set, storage, still, submitted);
         }
-        #[cfg(target_os = "macos")]
-        {
-            native::write_tracked(profile, epoch, set, remove, storage, still, Some(submitted))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (profile, epoch, set, remove, storage, still, submitted);
-            futures::future::ready(None).boxed_local()
-        }
+        write_tracked(profile, epoch, set, remove, storage, still, Some(submitted))
     }
 
     async fn write_chromium(&self, plan: &mut CarryWrite) -> Option<ChromiumWritten> {
@@ -1349,6 +1377,10 @@ impl AppCoordinator {
         carrying: Rc<CarryClaim>,
     ) -> SiteDataCarry {
         let profile = binding.store.as_str();
+        // mine: the engine reads and writes its shared cookie jar here, never a container's, so these spaces don't carry.
+        if self.store().read(|s| s.own_container_of_store(profile)).is_some() {
+            return SiteDataCarry::default();
+        }
         let epoch = binding.epoch;
         let data_dir = self.config().data_dir.clone();
         settle_clears(profile).await;
@@ -1744,7 +1776,7 @@ impl AppCoordinator {
             drop,
             storage,
             cookie_base,
-            mut webkit_expiries,
+            webkit_expiries,
             cookies,
             storage_merges,
             conflicts,
@@ -1797,6 +1829,8 @@ impl AppCoordinator {
             };
         let cookies_landed =
             written_cookies >= put.len() as u64 && written_removed >= drop.len() as u64;
+        let chromium_saved =
+            cookies.base == cookie_base || save_chromium_cookies(&self, profile).await;
         let carry = SiteDataCarry {
             cookies: written_cookies,
             removed: written_removed,
@@ -1836,7 +1870,8 @@ impl AppCoordinator {
                 },
             });
         }
-        let reconciled = cookies_landed && storage.keys().all(|o| landed.contains(o));
+        let reconciled =
+            chromium_saved && cookies_landed && storage.keys().all(|o| landed.contains(o));
         if reconciled
             && still.as_ref().is_none_or(|still| still())
             && let Some((revision, checked_origins)) = webkit_restore
@@ -1845,34 +1880,16 @@ impl AppCoordinator {
         }
         with_ledger(data_dir.as_deref(), |ledger| {
             let p = ledger.entry(profile.to_owned()).or_default();
-            for key in cookie_base.keys() {
-                p.cookies.remove(key);
-                p.webkit_cookie_expiries.remove(key);
+            if chromium_saved {
+                record_shared_cookies(
+                    p,
+                    &cookie_base,
+                    cookies,
+                    cookies_landed,
+                    landed_cookies.as_ref(),
+                    webkit_expiries,
+                );
             }
-            let mut base = cookies.base;
-            for (key, _) in cookies.put {
-                if let Some(actual) = &landed_cookies
-                    && let Some(fingerprint) = actual.get(&key)
-                {
-                    webkit_expiries.remove(&key);
-                    base.insert(key, fingerprint.clone());
-                } else if landed_cookies.is_some() || !cookies_landed {
-                    restore_base_key(&cookie_base, &mut base, &key);
-                } else {
-                    webkit_expiries.remove(&key);
-                }
-            }
-            for (key, _) in cookies.drop {
-                if landed_cookies
-                    .as_ref()
-                    .map_or(!cookies_landed, |actual| actual.contains_key(&key))
-                {
-                    restore_base_key(&cookie_base, &mut base, &key);
-                }
-            }
-            webkit_expiries.retain(|key, _| base.contains_key(key));
-            p.webkit_cookie_expiries.extend(webkit_expiries);
-            p.cookies.extend(base);
             for (o, before, merged) in &storage_merges {
                 let keys: Vec<String> = merged
                     .put
@@ -1919,7 +1936,7 @@ impl AppCoordinator {
         };
         let owner = listed.profile_id.clone();
         let profile_generation = listed.profile_generation;
-        let profile = state.engine_profile(&owner);
+        let profile = state.webkit_store(&owner);
         let binding = WebKitStoreBinding::new(self, profile, Some(owner.clone()));
         let tab = tab.clone();
         let weak = self.weak();
@@ -2152,6 +2169,7 @@ mod tests {
             let ids = ardia_state::ids::IdGen::with_launch(launch);
             let store = Arc::new(BrowserStore::in_memory(state, ids));
             let mock = Arc::new(MockBrowserEngine::started());
+            mock.set_service_handler("ac_cookies_import", |_, _| Ok(json!({ "imported": 1 })));
             let app = AppCoordinator::new(store, mock.clone(), crate::CoordinatorConfig::default());
             app.start();
             let act = |a| app.dispatch_action(a).unwrap();
@@ -4912,6 +4930,42 @@ mod tests {
         let carried = block_on(move_page);
         assert_eq!(carried, 0);
         assert!(!h.sent_same_sites().contains_key("NetflixId"));
+    }
+
+    #[test]
+    fn a_sign_in_counts_as_shared_only_once_chromium_saved_it() {
+        for saves in [false, true] {
+            let h = Harness::new(&format!("saved-sign-in-{saves}"));
+            h.accept(&[]);
+            h.mock
+                .set_service_handler("ac_cookies_import", move |_, _| match saves {
+                    true => Ok(json!({ "imported": 1 })),
+                    false => Err(EngineError::bad_argument("not saved")),
+                });
+            let login = login_cookie("login", "signed-in");
+            let copy = || h.write("app.test", vec![login.clone()], vec![], St::new(), None);
+            assert_eq!(block_on(copy()).cookies, 1);
+            let shared = h.ledger(|entry| entry.cookies.clone());
+            assert_eq!(shared.contains_key(&cookie_key(&login)), saves);
+            assert_eq!(h.svc_calls("ac_cookies_import"), 1);
+
+            let restarted_without_it = merge_site_cookies(
+                &[],
+                from_ref(&login),
+                &shared,
+                &mut BTreeMap::new(),
+                now_ms() / 1000.0,
+                SourceWins::when_one_side_missing(true),
+                Webkit,
+                |_| false,
+            );
+            assert_eq!(restarted_without_it.drop.is_empty(), !saves);
+
+            h.mock_svc("ac_cookies_import", json!({ "imported": 1 }));
+            block_on(copy());
+            let shared = h.ledger(|entry| entry.cookies.clone());
+            assert!(shared.contains_key(&cookie_key(&login)));
+        }
     }
 
     #[test]

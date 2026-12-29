@@ -1,11 +1,16 @@
 (() => {
-  if (window.__cubitVideo || document.documentElement.dataset.cubitVideoReady) return;
-  document.documentElement.dataset.cubitVideoReady = "1";
-  const logic = window.__cubitVideoLogic;
-  const defaults = Object.assign({ enabled: true, upscale: true }, window.__cubitVideoDefaults || {});
+  if (window.__ardiaVideo || document.documentElement.dataset.ardiaVideoReady) return;
+  document.documentElement.dataset.ardiaVideoReady = "1";
+  const logic = window.__ardiaVideoLogic;
+  const defaults = Object.assign({ enabled: true, upscale: true }, window.__ardiaVideoDefaults || {});
   const global = Object.assign({ rev: 0 }, defaults, logic.cleanGlobal(defaults));
-  const KEY = "cubit-video-enhance";
-  const OUTBOX = "cubit-video-global";
+  const KEY = "ardia-video-enhance";
+  try {
+    const saved = localStorage.getItem("cubit-video-enhance");
+    if (saved !== null && localStorage.getItem(KEY) === null) localStorage.setItem(KEY, saved);
+    localStorage.removeItem("cubit-video-enhance");
+  } catch {}
+  const OUTBOX = "ardia-video-global";
   const MIN_SIDE = 200;
   const MAX_PIXELS = 2560 * 1440;
   const host = location.hostname;
@@ -38,7 +43,7 @@
     try {
       localStorage.setItem(OUTBOX, JSON.stringify(shared));
     } catch {}
-    document.documentElement.dataset.cubitVideoGlobal = String(global.rev);
+    document.documentElement.dataset.ardiaVideoGlobal = String(global.rev);
   };
   const on = () => defaults.enabled && settings.site && logic.allowed(global, host);
 
@@ -321,7 +326,7 @@
     if (box.width < MIN_SIDE || box.height < MIN_SIDE / 2 || video.readyState < 2) return;
     if (video.mediaKeys) return void refused.set(video, { reason: "protected", source: video.currentSrc });
     const canvas = document.createElement("canvas");
-    canvas.dataset.cubitVideo = "on";
+    canvas.dataset.ardiaVideo = "on";
     canvas.setAttribute("aria-hidden", "true");
     canvas.style.cssText = "position:fixed;margin:0;padding:0;border:0;pointer-events:none;max-width:none;max-height:none;";
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, desynchronized: false, powerPreference: "high-performance" });
@@ -359,7 +364,7 @@
     next();
   };
 
-  const FX = "cubit-video-fx";
+  const FX = "ardia-video-fx";
   const filtered = new Map();
   let fxLook = "";
   const fxFilter = () => {
@@ -526,10 +531,17 @@ details[open] > summary::after { transform: rotate(90deg); }
   let panelRoot = null;
   let chosen = 0;
   let statsTimer = 0;
+  const leave = (gone) => {
+    if (!gone) return;
+    if (!gone.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return gone.remove();
+    gone.style.pointerEvents = "none";
+    gone.animate([{ opacity: 1 }, { opacity: 0, transform: "translateY(-4px) scale(.96)" }], { duration: 120, easing: "ease-in" })
+      .onfinish = () => gone.remove();
+  };
   const closePanel = () => {
     clearInterval(statsTimer);
     comparing = false;
-    panel?.remove();
+    leave(panel);
     panel = null;
     sweep();
   };
@@ -717,7 +729,7 @@ details[open] > summary::after { transform: rotate(90deg); }
       ),
       make("div", { class: "btns" },
         make("button", { class: "btn", type: "button", onclick: (event) => {
-          const text = JSON.stringify({ cubitVideo: 1, ...logic.cleanGlobal(global) }, null, 1);
+          const text = JSON.stringify({ ardiaVideo: 1, ...logic.cleanGlobal(global) }, null, 1);
           navigator.clipboard?.writeText(text).then(() => (event.target.textContent = "Copied"), () => {
             io.hidden = false;
             io.value = text;
@@ -757,7 +769,7 @@ details[open] > summary::after { transform: rotate(90deg); }
   const openPanel = () => {
     if (panel) return closePanel();
     panel = document.createElement("div");
-    panel.dataset.cubitVideoPanel = "";
+    panel.dataset.ardiaVideoPanel = "";
     panel.style.cssText = "position:fixed;top:12px;right:12px;z-index:2147483647;";
     panelRoot = panel.attachShadow({ mode: "closed" });
     render();
@@ -766,8 +778,10 @@ details[open] > summary::after { transform: rotate(90deg); }
         if (event.key !== "Escape") event.stopPropagation();
       });
     (document.fullscreenElement || document.documentElement).append(panel);
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+      panel.animate?.([{ opacity: 0, transform: "translateY(-4px) scale(.96)" }, {}], { duration: 160, easing: "cubic-bezier(.2,.8,.2,1)" });
   };
-  document.addEventListener("cubit-video-panel", openPanel);
+  document.addEventListener("ardia-video-panel", openPanel);
   addEventListener("pointerdown", (event) => {
     if (panel && !event.composedPath().includes(panel)) closePanel();
   }, true);
@@ -788,7 +802,7 @@ details[open] > summary::after { transform: rotate(90deg); }
     }
   }, true);
 
-  window.__cubitVideo = {
+  window.__ardiaVideo = {
     settings,
     global,
     sweep,

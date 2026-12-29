@@ -56,11 +56,11 @@ fn script(css: &str) -> String {
     format!(
         r#"(() => {{
   const css = {css};
-  let style = document.getElementById("cubit-own-style");
+  let style = document.getElementById("ardia-own-style");
   if (!css) return void style?.remove();
   if (!style) {{
     style = document.createElement("style");
-    style.id = "cubit-own-style";
+    style.id = "ardia-own-style";
     (document.head || document.documentElement)?.append(style);
   }}
   if (style.textContent !== css) style.textContent = css;
@@ -102,7 +102,7 @@ impl AppCoordinator {
             }
         }
         self.mine_watch_styles(&dir);
-        if let Err(problem) = std::process::Command::new(crate::gpu_access::OPEN)
+        if let Err(problem) = std::process::Command::new("/usr/bin/open")
             .arg("-t")
             .arg(&path)
             .spawn()
@@ -153,7 +153,7 @@ impl AppCoordinator {
             return;
         };
         self.spawn(async move {
-            crate::reader::evaluate_in_world(engine.as_ref(), engine_tab, None, &script(&css)).await;
+            crate::page_world::evaluate_in_world(engine.as_ref(), engine_tab, None, crate::reader::READER, &script(&css)).await;
         });
     }
 

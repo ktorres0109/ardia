@@ -41,5 +41,5 @@
 
   const logic = { RANGES, PRESETS, clean, withPreset, effective, canFilter };
   if (typeof module === "object" && module.exports) module.exports = logic;
-  else window.__cubitSoundLogic = logic;
+  else window.__ardiaSoundLogic = logic;
 })();

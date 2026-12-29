@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make every profile's extensions match Personal: installs, sign-ins and settings.
 
-Cubit runs this itself while it starts (--at-launch). By hand, quit Cubit first.
+Ardia runs this itself while it starts (--at-launch). By hand, quit Ardia first.
 What gets replaced is kept once in <data>/mine-extsync-previous/.
 """
 import json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tempfile
@@ -10,7 +10,7 @@ DATA = pathlib.Path.home() / "Library/Application Support/com.ardia.browser"
 SOURCE = "Default"
 USER_LOCATIONS = (1, 4, 6)
 COOKIE_HOSTS = ("grammarly.com", "claude.ai", "claude.com")
-APP = "^/Applications/Cubit\\.app/Contents/MacOS/"
+APP = "^/Applications/Ardia\\.app/Contents/MacOS/"
 STORE = '{"external_update_url": "https://clients2.google.com/service/update2/crx"}\n'
 
 
@@ -201,7 +201,7 @@ if __name__ == "__main__":
             print(sync(DATA, False))
     elif not arguments:
         if others_running():
-            raise SystemExit("Quit Cubit first")
+            raise SystemExit("Quit Ardia first")
         print(sync(DATA, True))
     else:
         raise SystemExit(__doc__)

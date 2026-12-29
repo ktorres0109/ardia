@@ -203,7 +203,7 @@ impl StateWatch {
                 if !private_windows && profile.is_incognito() {
                     continue;
                 }
-                let engine = state.engine_profile(profile);
+                let engine = state.webkit_store(profile);
                 if emitted_engine.insert(engine.clone()) {
                     let before = self.history_counts.get(&engine).copied().unwrap_or(0);
                     let now = state

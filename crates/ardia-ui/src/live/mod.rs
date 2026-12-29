@@ -1,6 +1,7 @@
 pub mod card;
 pub mod feed;
 pub mod menus;
+pub mod mine_mail;
 pub mod views;
 
 use crate::msg::Msg;
@@ -51,44 +52,23 @@ pub fn github_fix_error_msg(
 use std::collections::{BTreeSet, HashMap};
 
 pub mod tokens {
-    pub const PENDING_DARK: u32 = 0xD299_22FF;
-    pub const MERGED_DARK: u32 = 0xA371_F7FF;
-    pub const DRAFT_DARK: u32 = 0x8B94_9EFF;
-    pub const CONFLICT_DARK: u32 = 0xDB6D_28FF;
-    pub const CI_TRACK_DARK: u32 = 0xFFFF_FF1A;
-    pub const CHIP_DARK: u32 = 0xFFFF_FF1A;
-    pub const BADGE_RING_DARK: u32 = 0x0000_0059;
-    pub const AVATAR_FILL_DARK: u32 = 0x4A4A_4FFF;
-    pub const PENDING_LIGHT: u32 = 0x9A67_00FF;
-    pub const MERGED_LIGHT: u32 = 0x8250_DFFF;
-    pub const DRAFT_LIGHT: u32 = 0x6E77_81FF;
-    pub const CONFLICT_LIGHT: u32 = 0xBC4C_00FF;
-    pub const CI_TRACK_LIGHT: u32 = 0x0000_0014;
-    pub const CHIP_LIGHT: u32 = 0x0000_000F;
-    pub const BADGE_RING_LIGHT: u32 = 0xFFFF_FFCC;
-    pub const AVATAR_FILL_LIGHT: u32 = 0xD5D5_DAFF;
-    pub const AVATAR_SCALE: f32 = 0.42;
-    pub const WIGGLE_STEP_MS: u64 = 100;
-    pub const WIGGLE: [f32; 6] = [1.0, -1.0, 0.8, -0.6, 0.3, 0.0];
-    pub const WIGGLE_DEGREES: f32 = 4.0;
     pub const ALERT_WIDTH: f32 = 300.0;
-    pub const ALERT_EDGE: f32 = 8.0;
-    pub const ALERT_RADIUS: f32 = 18.0;
-    pub const ALERT_PADDING: f32 = 12.0;
+    pub const ALERT_EDGE: f32 = ardia_theme::tokens::space::M;
+    pub const ALERT_RADIUS: f32 = ardia_theme::tokens::radius::PANEL;
+    pub const ALERT_PADDING: f32 = ardia_theme::tokens::space::L;
     pub const ALERT_ACTION_HEIGHT: f32 = 30.0;
     pub const ALERT_ACTION_RADIUS: f32 =
         ardia_theme::tokens::concentric(ALERT_RADIUS, ALERT_PADDING);
-    pub const ALERT_CLOSE_SIZE: f32 = 20.0;
-    pub const ALERT_CLOSE_INSET: f32 = 8.0;
-    pub const ALERT_CLOSE_RADIUS: f32 =
-        ardia_theme::tokens::concentric(ALERT_RADIUS, ALERT_CLOSE_INSET);
-    pub const ALERT_CLOSE_GAP: f32 = 4.0;
+    pub const ALERT_CLOSE_SIZE: f32 = crate::primitives::controls::PANEL_CLOSE_BOX;
+    pub const ALERT_CLOSE_INSET: f32 = ardia_theme::tokens::space::M;
+    pub const ALERT_CLOSE_GAP: f32 = ardia_theme::tokens::space::XS;
     pub const ALERT_HEADER_RESERVE: f32 =
         ALERT_CLOSE_INSET + ALERT_CLOSE_SIZE + ALERT_CLOSE_GAP - ALERT_PADDING;
     pub const CALENDAR_DOT: f32 = 8.0;
 }
 
 pub const MINUTE: i64 = 60_000;
+const MINE_LONG_EVENT: i64 = 8 * 60 * MINUTE;
 pub const COUNTDOWN_LEADS: [i64; 5] = [5, 10, 15, 30, 60];
 pub const DEFAULT_COUNTDOWN_LEAD: i64 = 60;
 pub const WIGGLE_MARKS_MIN: [i64; 2] = [5, 2];
@@ -539,7 +519,8 @@ fn current_or_next<'a>(
 ) -> Option<&'a CalendarEvent> {
     let meetings: Vec<&CalendarEvent> = events
         .iter()
-        .filter(|e| is_meeting(e) && e.end > now && !dismissed.contains_key(&e.occurrence))
+        .filter(|e| is_meeting(e) && e.end - e.start < MINE_LONG_EVENT)
+        .filter(|e| e.end > now && !dismissed.contains_key(&e.occurrence))
         .collect();
     let current =
         meetings

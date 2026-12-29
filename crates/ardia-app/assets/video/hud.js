@@ -1,6 +1,6 @@
 (() => {
-  if (window !== top || window.__cubitHud) return;
-  window.__cubitHud = true;
+  if (window !== top || window.__ardiaHud) return;
+  window.__ardiaHud = true;
   const root = document.documentElement;
   let box = null;
   let video = null;
@@ -38,7 +38,7 @@
   const render = (net) => {
     if (!box) {
       box = document.createElement("div");
-      box.dataset.cubitHud = "";
+      box.dataset.ardiaHud = "";
       box.style.cssText = "position:fixed;left:8px;top:32px;z-index:2147483646;pointer-events:none;white-space:pre;font:11px/1.5 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.65);padding:5px 8px;border-radius:6px;";
       requestAnimationFrame(tick);
     }
@@ -57,7 +57,7 @@
       lines.push(`Video  ${last?.presented ? rate("presented") : "-"} fps  ${video.videoWidth}x${video.videoHeight}`);
       lines.push(`Drops  ${last ? Math.max(0, now.dropped - last.dropped) : "-"}`);
     }
-    const report = document.querySelector("canvas[data-cubit-video]")?.dataset.report;
+    const report = document.querySelector("canvas[data-ardia-video]")?.dataset.report;
     if (report) lines.push(`Enhance ${JSON.parse(report).fps} fps`);
     lines.push(`Screen ${rate("screen")} fps`);
     last = now;
@@ -73,7 +73,7 @@
   };
 
   new MutationObserver(() => {
-    const raw = root.dataset.cubitNet;
+    const raw = root.dataset.ardiaNet;
     if (!raw) return stop();
     let net;
     try {
@@ -86,5 +86,5 @@
     // the app stops writing when the tab is left, so a silent HUD removes itself
     clearTimeout(expiry);
     expiry = setTimeout(stop, 4000);
-  }).observe(root, { attributes: true, attributeFilter: ["data-cubit-net"] });
+  }).observe(root, { attributes: true, attributeFilter: ["data-ardia-net"] });
 })();

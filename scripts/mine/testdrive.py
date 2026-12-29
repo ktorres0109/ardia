@@ -1,6 +1,6 @@
 # mine: drives the hidden test copy from Python: `from testdrive import *` with scripts/mine on sys.path.
 import base64, json, os, socket, time
-SOCK=os.path.expanduser('~/cubit-test/data/ArdiaControl.sock')
+SOCK=os.path.expanduser('~/ardia-test/data/ArdiaControl.sock')
 def call(method, **params):
     s=socket.socket(socket.AF_UNIX); s.settimeout(15); s.connect(SOCK)
     s.sendall((json.dumps({"id":1,"method":method,"params":params})+"\n").encode())

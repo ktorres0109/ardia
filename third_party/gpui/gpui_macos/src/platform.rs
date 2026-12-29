@@ -7,7 +7,6 @@ use crate::{
 use anyhow::{Context as _, anyhow};
 use block2::RcBlock;
 use core_foundation::{runloop::CFRunLoopRun, string::CFStringRef};
-use ctor::ctor;
 use dispatch2::DispatchQueue;
 use futures::channel::oneshot;
 use gpui::{
@@ -50,7 +49,7 @@ use std::{
     rc::Rc,
     slice, str,
     sync::{
-        Arc, OnceLock,
+        Arc, Once, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -60,7 +59,13 @@ const MAC_PLATFORM_IVAR: &CStr = c"platform";
 static mut APP_CLASS: *const AnyClass = ptr::null();
 static mut APP_DELEGATE_CLASS: *const AnyClass = ptr::null();
 
-#[ctor(unsafe)]
+fn ensure_classes() {
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| unsafe { build_classes() });
+    crate::window::ensure_classes();
+    crate::window::native_views::container_class();
+}
+
 unsafe fn build_classes() {
     unsafe {
         APP_CLASS = {
@@ -233,6 +238,7 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
 impl MacPlatform {
     pub fn new(headless: bool) -> Self {
         let marker = main_thread_marker().expect("Mac platform not created on main thread");
+        ensure_classes();
         if !headless {
             crate::metal_prewarm::start();
         }
@@ -632,6 +638,10 @@ impl Drop for MacPlatform {
     }
 }
 
+thread_local! {
+    static CHOSEN_APPEARANCE: std::cell::Cell<Option<WindowAppearance>> = const { std::cell::Cell::new(None) };
+}
+
 impl Platform for MacPlatform {
     fn platform_info(&self) -> gpui::PlatformInfo {
         gpui::PlatformInfo {
@@ -868,6 +878,12 @@ impl Platform for MacPlatform {
         Some(MacWindow::ordered_windows())
     }
 
+    fn trim_memory(&self) {
+        MacWindow::trim_memory_all();
+        let renderer_context = self.0.lock().renderer_context.clone();
+        renderer_context.lock().shrink_if_every_user_idle();
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,
@@ -896,13 +912,22 @@ impl Platform for MacPlatform {
 
     fn window_appearance(&self) -> WindowAppearance {
         unsafe {
-            let app = NSApplication::sharedApplication(self.1);
-            let appearance: Option<Retained<NSAppearance>> = msg_send![&app, effectiveAppearance];
-            crate::window_appearance::window_appearance_from_native(appearance.as_deref())
+            if let Some(chosen) = CHOSEN_APPEARANCE.with(std::cell::Cell::get) {
+                return chosen;
+            }
+            let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+            let style: Option<Retained<NSString>> =
+                msg_send![defaults, stringForKey: ns_string("AppleInterfaceStyle")];
+            if style.is_some_and(|style| style.to_string() == "Dark") {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            }
         }
     }
 
     fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
+        CHOSEN_APPEARANCE.with(|chosen| chosen.set(appearance));
         unsafe {
             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
             // `None` clears the override by setting a nil appearance, so the app
@@ -916,6 +941,15 @@ impl Platform for MacPlatform {
                 };
                 NSAppearance::appearanceNamed(name)
             });
+            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let _: () = msg_send![center, postNotificationName: ns_string("ArdiaChosenAppearance"), object: ns_appearance.as_deref()];
+            let current: Option<Retained<NSAppearance>> = msg_send![app, appearance];
+            if crate::window_appearance::same_appearance(
+                current.as_deref(),
+                ns_appearance.as_deref(),
+            ) {
+                return;
+            }
             let _: () = msg_send![app, setAppearance: ns_appearance.as_deref()];
             crate::window::bump_appearance_generation();
         }

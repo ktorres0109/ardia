@@ -45,7 +45,7 @@ struct Found {
 }
 
 fn database() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("CUBIT_TEST_MESSAGES") {
+    if let Some(path) = std::env::var_os("ARDIA_TEST_MESSAGES") {
         return Some(path.into());
     }
     Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Messages/chat.db"))
@@ -176,7 +176,7 @@ impl AppCoordinator {
         if cfg!(test) || STARTED.swap(true, Ordering::Relaxed) {
             return;
         }
-        // Trying to open it also lists Cubit under Full Disk Access in System Settings.
+        // Trying to open it also lists Ardia under Full Disk Access in System Settings.
         let Some(path) = database().filter(|path| std::fs::File::open(path).is_ok()) else {
             log::info!("[codes] off: no access to Messages");
             return;
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn mine_only_a_fresh_text_from_someone_else_gives_a_code() {
-        let path = crate::mine_kit::temp_file("cubit-codes", "db");
+        let path = crate::mine_kit::temp_file("ardia-codes", "db");
         let now = 1_797_000_000_000_i64;
         let date = |ago_ms: i64| (now - ago_ms - APPLE_EPOCH_MS) * 1_000_000;
         let body = "Your login code is 665544";

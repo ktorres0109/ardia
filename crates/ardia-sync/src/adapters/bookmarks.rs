@@ -439,7 +439,7 @@ fn replaced(
     profile: &ProfileId,
     visible: &IndexMap<String, Value>,
 ) -> Option<BrowserState> {
-    let engine = state.engine_profile(profile);
+    let engine = state.webkit_store(profile);
     let tree = state.bookmarks.get(&engine)?;
     let next_tree = applied_tree(tree, visible, ardia_state::store::now_ms())?;
     if next_tree == **tree {
@@ -454,7 +454,7 @@ impl BookmarksAdapter {
     fn read_from_chrome(&self, state: &ardia_state::BrowserState) -> bool {
         self.cx
             .host
-            .bookmarks_read(&state.engine_profile(&self.profile))
+            .bookmarks_read(&state.webkit_store(&self.profile))
     }
 }
 
@@ -528,6 +528,16 @@ mod tests {
         let engine = state.engine_profile(&ProfileId::default_profile());
         Arc::make_mut(&mut state.bookmarks).insert(engine, Arc::new(tree));
         state
+    }
+
+    fn cycle(transport: &MemoryTransport, cx: &CycleContext, scope: &mut ScopeState, device: &str) {
+        run_cycle(
+            transport,
+            "p:x",
+            scope,
+            device,
+            vec![adapter(cx, &ProfileId::default_profile())],
+        );
     }
 
     fn tree(nodes: Vec<(&str, &str, Option<&str>, &str)>) -> BookmarkTree {
@@ -657,31 +667,10 @@ mod tests {
             joined: true,
             ..ScopeState::default()
         };
-        let mut sb = ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        };
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sa,
-            "AAAA",
-            vec![adapter(&a, &profile)],
-        );
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sb,
-            "BBBB",
-            vec![adapter(&b, &profile)],
-        );
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sa,
-            "AAAA",
-            vec![adapter(&a, &profile)],
-        );
+        let mut sb = sa.clone();
+        cycle(&transport, &a, &mut sa, "AAAA");
+        cycle(&transport, &b, &mut sb, "BBBB");
+        cycle(&transport, &a, &mut sa, "AAAA");
         let ta = a.host.state().bookmarks_of(&profile).unwrap().clone();
         let tb = b.host.state().bookmarks_of(&profile).unwrap().clone();
         assert!(ta.get(C).is_some() && tb.get(A).is_some());
@@ -690,20 +679,8 @@ mod tests {
         let mut next = (*b.host.state()).clone();
         Arc::make_mut(&mut next.bookmarks).insert(String::new(), Arc::new(removed));
         b.host.store().replace(next);
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sb,
-            "BBBB",
-            vec![adapter(&b, &profile)],
-        );
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sa,
-            "AAAA",
-            vec![adapter(&a, &profile)],
-        );
+        cycle(&transport, &b, &mut sb, "BBBB");
+        cycle(&transport, &a, &mut sa, "AAAA");
         assert!(
             a.host
                 .state()

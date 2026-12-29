@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::coordinator::AppCoordinator;
 
-const ASKED: &str = "#cubit-do?";
+const ASKED: &str = "#ardia-do?";
 const KEEP_PAUSED: Duration = Duration::from_secs(30 * 60);
 const TOGGLE: &str = r##"(() => {
   const here = location.hostname;
@@ -116,7 +116,7 @@ pub fn top_sites(days: &crate::mine_screentime::Days, count: usize) -> Vec<Strin
 
 pub fn cards_script(cards: &serde_json::Value) -> String {
     format!(
-        "document.documentElement.dataset.cubitCards = {};\ndocument.dispatchEvent(new CustomEvent(\"cubit-cards\"));",
+        "document.documentElement.dataset.ardiaCards = {};\ndocument.dispatchEvent(new CustomEvent(\"ardia-cards\"));",
         serde_json::to_string(&cards.to_string()).unwrap_or_else(|_| "\"null\"".to_owned())
     )
 }
@@ -171,7 +171,7 @@ impl AppCoordinator {
                     return;
                 };
                 self.spawn(async move {
-                    crate::reader::evaluate_in_world(engine.as_ref(), engine_tab, None, &code).await;
+                    crate::page_world::evaluate_in_world(engine.as_ref(), engine_tab, None, crate::reader::READER, &code).await;
                 });
             }
             "open" | "reveal" => {
@@ -199,11 +199,11 @@ mod tests {
     #[test]
     fn mine_new_tab_cards_only_take_commands_from_the_new_tab() {
         assert_eq!(
-            command("chrome-extension://abc/newtab.html#cubit-do?do=play&id=tab%2D1&n=5"),
+            command("chrome-extension://abc/newtab.html#ardia-do?do=play&id=tab%2D1&n=5"),
             Some(("play".to_owned(), "tab-1".to_owned()))
         );
-        assert_eq!(command("https://evil.example/newtab.html#cubit-do?do=open&id=1"), None);
-        assert_eq!(command("chrome-extension://abc/newtab.html#cubit-do?do=open"), None);
+        assert_eq!(command("https://evil.example/newtab.html#ardia-do?do=open&id=1"), None);
+        assert_eq!(command("chrome-extension://abc/newtab.html#ardia-do?do=open"), None);
         assert_eq!(skip_button("https://www.youtube.com/watch?v=1"), Some(".ytp-next-button"));
         assert_eq!(skip_button("https://example.com/"), None);
         let mut days = crate::mine_screentime::Days::new();
@@ -215,6 +215,6 @@ mod tests {
         }
         assert_eq!(top_sites(&days, 8), ["b.com", "a.com"], "only the last 7 days count");
         let script = cards_script(&json!({ "media": [], "reading": [], "downloads": [] }));
-        assert!(script.contains("cubitCards") && script.contains("cubit-cards"));
+        assert!(script.contains("ardiaCards") && script.contains("ardia-cards"));
     }
 }

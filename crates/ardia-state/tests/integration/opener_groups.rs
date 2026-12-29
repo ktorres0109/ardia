@@ -1,15 +1,11 @@
 use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, GroupPatch};
 use ardia_state::model::{Orientation, TabPin};
-use ardia_state::settings::SettingsPatch;
 use ardia_state::splits::SplitSide;
 use ardia_state::{GroupId, TabId, WindowId};
 
 fn cmd_click_groups(w: &mut World) {
-    w.act(Action::UpdateSettings {
-        patch: SettingsPatch::new().set("cmdClickCreatesTabGroup", true),
-        from_sync: false,
-    });
+    w.set_setting("cmdClickCreatesTabGroup", true);
 }
 
 #[test]
@@ -57,10 +53,7 @@ fn a_pinned_opener_gathers_its_background_links_into_one_group() {
     let mut w = World::new();
     let window = w.open();
     let pinned = w.open_tab(&window, "https://mail.example");
-    w.act(Action::SetPin {
-        tab: pinned.clone(),
-        pin: Some(TabPin::Row),
-    });
+    w.set_pin(&pinned, Some(TabPin::Row));
     let ignored = w.open_child(&window, &pinned, "https://a.example", true);
     assert!(w.state.group_of(ignored.as_str()).is_none());
     cmd_click_groups(&mut w);
@@ -73,6 +66,37 @@ fn a_pinned_opener_gathers_its_background_links_into_one_group() {
         w.state.group_of(second.as_str()).map(|g| g.id.clone()),
         Some(gathered.id.clone())
     );
+}
+
+#[test]
+fn a_pinned_openers_links_gather_in_its_own_window_after_their_group_moved_away() {
+    let mut w = World::new();
+    let first = w.open();
+    let pinned = w.open_tab(&first, "https://mail.example");
+    w.set_pin(&pinned, Some(TabPin::Row));
+    w.open_tab(&first, "https://other.example");
+    cmd_click_groups(&mut w);
+    let moved = w.open_child(&first, &pinned, "https://a.example", true);
+    let away = w.state.group_of(moved.as_str()).unwrap().id.clone();
+    let second = w.open();
+    w.act(Action::MoveGroupToWindow {
+        group: away.clone(),
+        window: second.clone(),
+    });
+    let one = w.open_child(&first, &pinned, "https://b.example", true);
+    check_invariants(&w.state);
+    let here = w.state.group_of(one.as_str()).expect("a new group").clone();
+    assert_ne!(here.id, away);
+    assert_eq!(here.window_id, first);
+    let two = w.open_child(&first, &pinned, "https://c.example", true);
+    check_invariants(&w.state);
+    let here = w.state.group_of(two.as_str()).unwrap().clone();
+    assert_eq!(here.tab_ids, [one.clone(), two.clone()]);
+    let order = &w.state.windows[&first].tab_ids;
+    let at = |tab: &TabId| order.iter().position(|t| t == tab).unwrap();
+    assert_eq!(at(&two), at(&one) + 1);
+    let away = &w.state.groups[&away];
+    assert_eq!((&away.window_id, &away.tab_ids), (&second, &vec![moved]));
 }
 
 fn self_dissolving_group(w: &mut World, tabs: &[&TabId]) -> GroupId {
@@ -102,7 +126,7 @@ fn call_and_duplicate(w: &mut World) -> (WindowId, TabId, TabId, GroupId) {
 }
 
 #[test]
-fn a_pinned_self_dissolving_group_keeps_its_last_tab_when_one_moves_away() {
+fn a_pinned_self_dissolving_group_keeps_its_last_tab_when_one_is_taken_out() {
     let mut w = World::new();
     let (_, call, duplicate, group) = call_and_duplicate(&mut w);
     w.act(Action::UpdateGroup {
@@ -112,11 +136,8 @@ fn a_pinned_self_dissolving_group_keeps_its_last_tab_when_one_moves_away() {
             ..GroupPatch::default()
         },
     });
-    let elsewhere = w.open();
-    w.act(Action::MoveTab {
-        tab: duplicate.clone(),
-        window: elsewhere,
-        index: 0,
+    w.act(Action::RemoveFromGroups {
+        tabs: vec![duplicate.clone()],
     });
     check_invariants(&w.state);
     let kept = w
@@ -253,11 +274,8 @@ fn unpinning_a_self_dissolving_group_left_with_one_tab_dissolves_it() {
     let mut w = World::new();
     let (_, call, duplicate, group) = call_and_duplicate(&mut w);
     set_pinned(&mut w, &group, true);
-    let elsewhere = w.open();
-    w.act(Action::MoveTab {
-        tab: duplicate,
-        window: elsewhere,
-        index: 0,
+    w.act(Action::RemoveFromGroups {
+        tabs: vec![duplicate],
     });
     assert!(w.state.groups.contains_key(&group));
     set_pinned(&mut w, &group, false);
@@ -280,11 +298,8 @@ fn dragging_a_lone_pinned_self_dissolving_group_into_unpinned_tabs_dissolves_it(
     let mut w = World::new();
     let (_, call, duplicate, group) = call_and_duplicate(&mut w);
     set_pinned(&mut w, &group, true);
-    let elsewhere = w.open();
-    w.act(Action::MoveTab {
-        tab: duplicate,
-        window: elsewhere,
-        index: 0,
+    w.act(Action::RemoveFromGroups {
+        tabs: vec![duplicate],
     });
     assert!(w.state.groups.contains_key(&group));
     drag_unpinned(&mut w, &group);
@@ -309,11 +324,8 @@ fn dragging_a_pinned_group_into_unpinned_tabs_dissolves_its_lone_self_dissolving
         .expect("parent");
     let child = self_dissolving_group(&mut w, &[&call, &duplicate]);
     set_pinned(&mut w, &parent, true);
-    let elsewhere = w.open();
-    w.act(Action::MoveTab {
-        tab: duplicate,
-        window: elsewhere,
-        index: 0,
+    w.act(Action::RemoveFromGroups {
+        tabs: vec![duplicate],
     });
     assert!(w.state.groups.contains_key(&child));
     drag_unpinned(&mut w, &parent);

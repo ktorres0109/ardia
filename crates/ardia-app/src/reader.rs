@@ -1,17 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId};
+use base64::Engine as _;
+
+use ardia_engine::{EngineEvent, EngineTabId};
 use ardia_state::settings::ReaderFont;
 use ardia_state::windows::{Toast, ToastKind};
 use ardia_state::{Action, BrowserState, TabId};
 use ardia_ui::ReaderStatus;
 use ardia_ui::pages::reader::reader_size_index;
 use serde::Serialize;
-use base64::Engine as _;
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
+use crate::page_world::{PageWorld, evaluate_in_world};
 
 pub fn install() -> &'static str {
     crate::mine_kit::asset!("reader/install.js")
@@ -19,7 +21,10 @@ pub fn install() -> &'static str {
 pub const READABILITY: &str = include_str!("../assets/reader/readability.js");
 pub const READERABLE: &str = include_str!("../assets/reader/readerable.js");
 
-pub const READER_WORLD: &str = "ardia-reader";
+pub(crate) const READER: PageWorld = PageWorld {
+    name: "ardia-reader",
+    deadline: CALL_DEADLINE,
+};
 pub const CHECK_DELAY: Duration = Duration::from_millis(250);
 pub const RECHECK_AFTER: Duration = Duration::from_millis(1500);
 pub const SYNC_EVERY: Duration = Duration::from_millis(1000);
@@ -173,62 +178,6 @@ pub fn shown_tabs(state: &BrowserState) -> HashSet<TabId> {
     shown
 }
 
-async fn open_world(engine: &dyn BrowserEngine, engine_tab: EngineTabId) -> Option<i64> {
-    let tree = engine
-        .devtools_call(
-            engine_tab,
-            "Page.getFrameTree",
-            Some(json!({})),
-            CALL_DEADLINE,
-        )
-        .await
-        .ok()?;
-    let frame = tree.pointer("/frameTree/frame/id")?.as_str()?.to_owned();
-    let world = engine
-        .devtools_call(
-            engine_tab,
-            "Page.createIsolatedWorld",
-            Some(json!({ "frameId": frame, "worldName": READER_WORLD, "grantUniveralAccess": false })),
-            CALL_DEADLINE,
-        )
-        .await
-        .ok()?;
-    world.get("executionContextId")?.as_i64()
-}
-
-pub(crate) async fn evaluate_in_world(
-    engine: &dyn BrowserEngine,
-    engine_tab: EngineTabId,
-    mut world: Option<i64>,
-    code: &str,
-) -> (Option<Value>, Option<i64>) {
-    for _ in 0..2 {
-        let context = match world.take() {
-            Some(context) => context,
-            None => match open_world(engine, engine_tab).await {
-                Some(context) => context,
-                None => return (None, None),
-            },
-        };
-        let answer = engine
-            .devtools_call(
-                engine_tab,
-                "Runtime.evaluate",
-                Some(json!({ "expression": code, "contextId": context, "returnByValue": true, "awaitPromise": true })),
-                CALL_DEADLINE,
-            )
-            .await;
-        match answer {
-            Ok(answer) if answer.get("exceptionDetails").is_none() => {
-                return (answer.pointer("/result/value").cloned(), Some(context));
-            }
-            Ok(_) => return (None, Some(context)),
-            Err(_) => {}
-        }
-    }
-    (None, None)
-}
-
 impl AppCoordinator {
     pub fn reader_status_of(&self, tab: &TabId) -> ReaderStatus {
         self.bridge.lock().readers.status(tab)
@@ -296,7 +245,8 @@ impl AppCoordinator {
         let world = self.bridge.lock().readers.worlds.get(&engine_tab).copied();
         let me = self.weak();
         self.spawn(async move {
-            let (value, world) = evaluate_in_world(engine.as_ref(), engine_tab, world, &code).await;
+            let (value, world) =
+                evaluate_in_world(engine.as_ref(), engine_tab, world, READER, &code).await;
             let Some(me) = me.upgrade() else {
                 return;
             };
@@ -353,13 +303,13 @@ impl AppCoordinator {
         if changed {
             self.redraw_tab(tab);
             if report.active {
-                self.keep_readers_in_sync();
+                self.keep_readers_in_sync(&shown_tabs(&self.store.snapshot()));
             }
         }
     }
 
     // mine: Listen with Kokoro Bella, in place of the Vox Reader extension. Press again to close the player.
-    pub(crate) fn mine_listen(&self, tab: &TabId) {
+    pub(crate) fn mine_listen(&self, tab: &TabId, again: bool) {
         let state = self.store.snapshot();
         let Some(listed) = state.tab(tab.as_str()).filter(|t| readable(&t.url)) else {
             return;
@@ -370,12 +320,12 @@ impl AppCoordinator {
         };
         let me = self.weak();
         self.spawn(async move {
-            let Some(context) = open_world(engine.as_ref(), engine_tab).await else {
+            let Some(context) = crate::page_world::open_world(engine.as_ref(), engine_tab, READER).await else {
                 return;
             };
             // A user gesture lets the page start audio; only this call gets one.
             let opened = format!(
-                "toggle(((r) => r && r.shown ? r.scroller.querySelector('.column') : null)({READER_OBJECT}))"
+                "toggle(((r) => r && r.shown ? r.scroller.querySelector('.column') : null)({READER_OBJECT}), {again})"
             );
             let started = engine
                 .devtools_call(
@@ -407,13 +357,15 @@ impl AppCoordinator {
             if started["open"] != json!(true) {
                 return;
             }
+            let run = started["run"].as_u64().unwrap_or(0);
             // The player asks for one sentence at a time until it is closed or the page goes away.
             loop {
                 let (value, _) = evaluate_in_world(
                     engine.as_ref(),
                     engine_tab,
                     Some(context),
-                    &crate::mine_speak::call("need()"),
+                    READER,
+                    &crate::mine_speak::call(&format!("need({run})")),
                 )
                 .await;
                 let Some(need) = answer(value).filter(|need| !need.is_null()) else {
@@ -428,7 +380,7 @@ impl AppCoordinator {
                         for line in lines {
                             audio.extend(crate::mine_speak::voice(&line, speed)?);
                         }
-                        crate::mine_clip::save_download("Cubit reading", "mp3", &audio)
+                        crate::mine_clip::save_download("Ardia reading", "mp3", &audio)
                     })
                     .await
                     .flatten();
@@ -448,8 +400,9 @@ impl AppCoordinator {
                     .flatten();
                 let failed = audio.is_none();
                 let data = audio.map(|a| base64::engine::general_purpose::STANDARD.encode(a)).unwrap_or_default();
-                let deliver = format!("deliver({index}, {speed}, \"{data}\")");
-                evaluate_in_world(engine.as_ref(), engine_tab, Some(context), &crate::mine_speak::call(&deliver)).await;
+                let deliver = format!("deliver({run}, {index}, {speed}, \"{data}\")");
+                evaluate_in_world(engine.as_ref(), engine_tab, Some(context), READER,
+                    &crate::mine_speak::call(&deliver)).await;
                 if failed {
                     return toast("The Bella voice isn't set up on this Mac", "speaker.slash");
                 }
@@ -673,7 +626,9 @@ impl AppCoordinator {
             }
         }
         self.push_reader_look();
-        for tab in shown_tabs(&state) {
+        let shown = shown_tabs(&state);
+        self.keep_readers_in_sync(&shown);
+        for tab in shown {
             if self.wants_reader_check(&state, &tab) {
                 self.schedule_reader_check(&tab);
             }
@@ -703,11 +658,11 @@ impl AppCoordinator {
         }
     }
 
-    fn keep_readers_in_sync(&self) {
+    fn keep_readers_in_sync(&self, shown: &HashSet<TabId>) {
         {
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.readers;
-            if book.syncing || !book.any_active() {
+            if book.syncing || !shown.iter().any(|tab| book.status(tab).active) {
                 return;
             }
             book.syncing = true;
@@ -726,15 +681,18 @@ impl AppCoordinator {
         let active: Vec<(TabId, String)> = {
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.readers;
-            if !book.any_active() {
+            let active: Vec<_> = shown
+                .into_iter()
+                .filter_map(|tab| {
+                    let known = book.tabs.get(&tab).filter(|known| known.active)?;
+                    Some((tab, known.url.clone()))
+                })
+                .collect();
+            if active.is_empty() {
                 book.syncing = false;
                 return;
             }
-            book.tabs
-                .iter()
-                .filter(|(tab, known)| known.active && shown.contains(*tab))
-                .map(|(tab, known)| (tab.clone(), known.url.clone()))
-                .collect()
+            active
         };
         for (tab, url) in active {
             let document = self.bridge.lock().readers.document(&tab);
@@ -752,13 +710,14 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     use ardia_engine::MockBrowserEngine;
     use ardia_state::BrowserStore;
     use ardia_state::ids::IdGen;
     use ardia_state::persistence::session::{LoadOptions, SessionData};
     use ardia_state::windows::WindowKind;
+    use serde_json::json;
 
     use super::*;
 
@@ -790,15 +749,44 @@ mod tests {
     }
 
     #[test]
+    fn reader_sync_parks_while_hidden_and_resumes_on_activation() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let tab = world.hidden[0].clone();
+        {
+            let mut bridge = app.bridge.lock();
+            bridge.readers.tabs.insert(
+                tab.clone(),
+                ReaderTab {
+                    url: app
+                        .store()
+                        .snapshot()
+                        .tab(tab.as_str())
+                        .unwrap()
+                        .url
+                        .clone(),
+                    active: true,
+                    available: true,
+                },
+            );
+            bridge.readers.syncing = true;
+        }
+        app.sync_readers();
+        assert!(!app.bridge.lock().readers.syncing);
+        app.tend_readers();
+        assert!(!app.bridge.lock().readers.syncing);
+        app.dispatch_action(Action::ActivateTab { tab }).unwrap();
+        app.tend_readers();
+        assert!(app.bridge.lock().readers.syncing);
+    }
+
+    #[test]
     fn reader_checks_and_sync_wake_only_for_status_changes() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (app, tab) = reader_app();
         let window = app.window_of(&tab).unwrap();
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let count = wakes.clone();
-        app.set_waker(move || {
-            count.fetch_add(1, Ordering::Relaxed);
-        });
+        let wakes = crate::test_fixtures::count_wakes_on_this_thread(&app);
         app.bridge.lock().readers.syncing = true;
         let settle = |active, available, changed| {
             wakes.store(0, Ordering::Relaxed);

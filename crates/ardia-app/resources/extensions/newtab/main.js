@@ -191,7 +191,7 @@ loadNotes();
 // Synced with Apple Reminders (your default list) through the native helper in a local folder
 // Shows open reminders due today, overdue, or with no date. Without the helper it falls back to local tasks.
 // Enter adds a task, clicking the circle checks it off.
-const TK = "tasks_v1", RK = "rem_cache_v1", HOST = "com.cubit.reminders";
+const TK = "tasks_v1", RK = "rem_cache_v1", HOST = "com.ardia.reminders";
 let tasks = [], synced = false;
 const today = () => new Date().toDateString();
 const saveTasks = () => { if (!synced) localStorage.setItem(TK, JSON.stringify(tasks)); };
@@ -380,7 +380,7 @@ browser.sessions.onChanged.addListener(renderRecent);
 
 // ── Export / import (notes + tasks) ──────────────────────
 $("export-btn").addEventListener("click", () => {
-  const data = { app: "cubit-newtab", version: 3, notes, tasks };
+  const data = { app: "ardia-newtab", version: 3, notes, tasks };
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
   a.download = "newtab-backup.json";
@@ -459,7 +459,7 @@ $("search-form").addEventListener("submit", (e) => {
       return JSON.parse(localStorage.getItem(key) || "null");
     } catch { return null; }
   };
-  const readScreen = () => { screen = cached("cubit-screen-cache", document.documentElement.dataset.cubitScreenTime); };
+  const readScreen = () => { screen = cached("ardia-screen-cache", document.documentElement.dataset.ardiaScreenTime); };
   const spent = (s) => { const m = Math.floor(s / 60); return m < 1 ? "<1m" : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
   function screenBlock() {
     if (!screen || !Array.isArray(screen.sites) || !screen.sites.length) return null;
@@ -492,11 +492,11 @@ $("search-form").addEventListener("submit", (e) => {
     }
     return b;
   }
-  document.addEventListener("cubit-screentime", () => { readScreen(); render(last); });
+  document.addEventListener("ardia-screentime", () => { readScreen(); render(last); });
   readScreen();
   let cards = null;
-  const readCards = () => { cards = cached("cubit-cards-cache", document.documentElement.dataset.cubitCards); };
-  const act = (verb, id) => history.replaceState(null, "", "#cubit-do?" + new URLSearchParams({ do: verb, id: String(id), n: String(Date.now()) }));
+  const readCards = () => { cards = cached("ardia-cards-cache", document.documentElement.dataset.ardiaCards); };
+  const act = (verb, id) => history.replaceState(null, "", "#ardia-do?" + new URLSearchParams({ do: verb, id: String(id), n: String(Date.now()) }));
   const PLAY = "M8 5v14l11-7z", PAUSE = "M7 5h4v14H7zM13 5h4v14h-4z", SKIP = "M6 5v14l9-7zM17 5h2v14h-2z";
   const BOOK = "M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 21V5", DOWN = "M12 4v11m0 0l-4-4m4 4l4-4M5 20h14";
   const NOTE = "M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zm10-2a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z";
@@ -572,7 +572,7 @@ $("search-form").addEventListener("submit", (e) => {
     }
     nav.hidden = !sites.length;
   }
-  document.addEventListener("cubit-cards", () => { readCards(); renderLinks(); render(last); });
+  document.addEventListener("ardia-cards", () => { readCards(); renderLinks(); render(last); });
   readCards();
   renderLinks();
   function render(d) {

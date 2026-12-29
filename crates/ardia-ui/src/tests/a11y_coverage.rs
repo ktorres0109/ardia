@@ -33,6 +33,7 @@ enum Scene {
     PlayerLive,
     SharePicker,
     SiteControls,
+    BoostEditor,
     Bookmarks,
     BookmarksFolder,
     Report,
@@ -52,6 +53,8 @@ enum Scene {
     ShortcutsHovered,
     AutomationsFull,
     AppearanceFull,
+    ToolbarSettings,
+    SearchSettings,
     GeneralFull,
     PluginsFull,
     PluginDetail,
@@ -102,6 +105,27 @@ use Scene as S;
 
 const OLD: &[Old] = &[
     old(
+        "boosts/BoostText.tsx",
+        "{family}",
+        S::BoostEditor,
+        Role::Button,
+        Exactly("Helvetica Neue"),
+    ),
+    old(
+        "boosts/BoostText.tsx",
+        "{tooltip}",
+        S::BoostEditor,
+        Role::Button,
+        Exactly("Change page zoom"),
+    ),
+    old(
+        "boosts/BoostColors.tsx",
+        "\"Color wheel\"",
+        S::BoostEditor,
+        Role::Slider,
+        Exactly("Color wheel"),
+    ),
+    old(
         "bookmarks/BarItem.tsx",
         "{title || tooltip}",
         S::Bookmarks,
@@ -133,7 +157,7 @@ const OLD: &[Old] = &[
         "media/SharePicker.tsx",
         "{card.title}",
         S::SharePicker,
-        Role::Button,
+        Role::RadioButton,
         Exactly("Entire Screen"),
     ),
     old(
@@ -230,9 +254,9 @@ const OLD: &[Old] = &[
     old(
         "settings/Form.tsx",
         "{setting(anchor).title}",
-        S::Advanced,
+        S::ToolbarSettings,
         Role::Switch,
-        Exactly("Show full URL in the address bar"),
+        Exactly("Show full address"),
     ),
     old(
         "settings/PictureChoice.tsx",
@@ -246,7 +270,7 @@ const OLD: &[Old] = &[
         "{text ? `Shortcut ${text}` : \"No shortcut\"}",
         S::Shortcuts,
         Role::Button,
-        Exactly("Shortcut ⌘T"),
+        Exactly("New Tab, Shortcut ⌘T"),
     ),
     old(
         "settings/ThemeControls.tsx",
@@ -307,7 +331,7 @@ const OLD: &[Old] = &[
     old(
         "settings/panes/ProfileSearch.tsx",
         "{setting(\"profiles.searchEngine\").title}",
-        S::Profiles,
+        S::SearchSettings,
         Role::Button,
         Exactly("Search engine"),
     ),
@@ -358,7 +382,7 @@ const OLD: &[Old] = &[
         "\"Badges\"",
         S::Tabs,
         Role::Switch,
-        Exactly("Badges"),
+        Exactly("Unread badges"),
     ),
     old(
         "settings/panes/WebKitLimitsSheet.tsx",
@@ -727,9 +751,9 @@ const OLD: &[Old] = &[
     old(
         "settings/panes/Appearance.tsx",
         "{setting(\"appearance.commandBarOnClick\").title}",
-        S::AppearanceFull,
+        S::ToolbarSettings,
         Role::Switch,
-        Exactly("Clicking the address opens it in the center too"),
+        Exactly("Also center when clicking the address"),
     ),
     old(
         "settings/panes/CalendarSection.tsx",
@@ -778,14 +802,14 @@ const OLD: &[Old] = &[
         "{`Turn on ${m?.title ?? name}`}",
         S::PluginsFull,
         Role::Switch,
-        Exactly("Turn on Demo"),
+        Exactly("Demo"),
     ),
     old(
         "settings/panes/Plugins.tsx",
         "{`Turn on ${m?.title ?? name}`}",
         S::PluginDetail,
         Role::Switch,
-        Exactly("Turn on Demo"),
+        Exactly("Demo"),
     ),
     old(
         "settings/panes/Profiles.tsx",
@@ -826,7 +850,7 @@ const OLD: &[Old] = &[
         "ui/Segmented.tsx",
         "{option.title}",
         S::GeneralFull,
-        Role::Button,
+        Role::RadioButton,
         Exactly("Stable"),
     ),
     old(
@@ -869,7 +893,19 @@ fn render(scene: Scene, cx: &mut TestAppContext) -> Vec<Node> {
         S::General => scenes::pane(cx, Pane::General, |_| {}),
         S::Tabs => scenes::pane(cx, Pane::Tabs, |_| {}),
         S::Appearance => scenes::pane(cx, Pane::Appearance, |_| {}),
-        S::Profiles => scenes::pane(cx, Pane::Profiles, |_| {}),
+        S::Profiles => {
+            let (_, handle) = scenes::settings_window(cx, |_| {});
+            let window = handle.into();
+            gpui::VisualTestContext::from_window(window, cx)
+                .simulate_resize(gpui::size(gpui::px(900.), gpui::px(1000.)));
+            scenes::click(cx, window, "settings-pane:Profiles");
+            let mut nodes = scenes::tree(cx, window);
+            let mut visual = gpui::VisualTestContext::from_window(window, cx);
+            super::settings_profiles::open_color_controls(&mut visual);
+            scenes::click(cx, window, "theme-finish");
+            nodes.extend(scenes::tree(cx, window));
+            nodes
+        }
         S::Shortcuts => scenes::pane(cx, Pane::Shortcuts, |_| {}),
         S::Advanced => scenes::pane(cx, Pane::Advanced, |_| {}),
         S::Sites => scenes::subpage(cx, "settings:sub:open:sites"),
@@ -882,6 +918,7 @@ fn render(scene: Scene, cx: &mut TestAppContext) -> Vec<Node> {
         S::PlayerLive => scenes::player(cx, true),
         S::SharePicker => scenes::share_picker(cx),
         S::SiteControls => scenes::site_controls(cx),
+        S::BoostEditor => browser::boost_editor(cx),
         S::Bookmarks => scenes::bookmarks(cx, false),
         S::BookmarksFolder => scenes::bookmarks(cx, true),
         S::Report => scenes::report(cx),
@@ -901,6 +938,8 @@ fn render(scene: Scene, cx: &mut TestAppContext) -> Vec<Node> {
         S::ShortcutsHovered => settings::shortcuts_hovered(cx),
         S::AutomationsFull => settings::automations_full(cx),
         S::AppearanceFull => settings::appearance_full(cx),
+        S::ToolbarSettings => settings::toolbar(cx),
+        S::SearchSettings => scenes::subpage(cx, "settings:reveal:general.searchEngine"),
         S::GeneralFull => settings::general_full(cx),
         S::PluginsFull => settings::plugins_full(cx),
         S::PluginDetail => settings::plugin_detail(cx),
@@ -997,6 +1036,7 @@ scene_tests! {
     old_labels_in_the_live_player => S::PlayerLive,
     old_labels_in_the_share_picker => S::SharePicker,
     old_labels_in_site_controls => S::SiteControls,
+    old_labels_in_the_boost_editor => S::BoostEditor,
     old_labels_in_the_bookmarks_bar => S::Bookmarks,
     old_labels_in_a_bookmarks_folder => S::BookmarksFolder,
     old_labels_in_the_report_sheet => S::Report,
@@ -1016,6 +1056,8 @@ scene_tests! {
     old_labels_on_a_hovered_shortcut => S::ShortcutsHovered,
     old_labels_in_automations => S::AutomationsFull,
     old_labels_with_app_icons => S::AppearanceFull,
+    old_labels_in_toolbar_settings => S::ToolbarSettings,
+    old_labels_in_search_settings => S::SearchSettings,
     old_labels_with_updates_and_login => S::GeneralFull,
     old_labels_in_the_plugins_pane => S::PluginsFull,
     old_labels_on_a_plugin_page => S::PluginDetail,

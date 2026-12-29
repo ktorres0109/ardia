@@ -1,5 +1,8 @@
 use crate::macros::string_enum;
 
+mod availability;
+pub use availability::*;
+
 string_enum!(Command {
     NewTab = "newTab",
     NewWindow = "newWindow",
@@ -21,6 +24,15 @@ string_enum!(Command {
     CopyPageAsMarkdown = "copyPageAsMarkdown",
     CopyMlaCitation = "copyMlaCitation",
     SaveForLater = "saveForLater",
+    TogglePomodoro = "togglePomodoro",
+    VideoEnhance = "videoEnhance",
+    SoundEq = "soundEq",
+    StatsOverlay = "statsOverlay",
+    ListenToPage = "listenToPage",
+    CopyTranscript = "copyTranscript",
+    ForgetSiteWhenClosed = "forgetSiteWhenClosed",
+    AllowCopyPaste = "allowCopyPaste",
+    KeepSiteInSpace = "keepSiteInSpace",
     FindInPage = "findInPage",
     FindNext = "findNext",
     FindPrevious = "findPrevious",
@@ -29,6 +41,7 @@ string_enum!(Command {
     Capture = "capture",
     CaptureVisiblePage = "captureVisiblePage",
     CaptureFullPage = "captureFullPage",
+    BoostThisSite = "boostThisSite",
     SetAppearance = "setAppearance",
     Reload = "reload",
     ForceReload = "forceReload",
@@ -197,6 +210,7 @@ pub struct CommandSpec {
     pub toggles: Option<&'static str>,
     pub chooses: Option<&'static str>,
     pub variants: &'static [Variant],
+    pub availability: Availability,
 }
 
 const fn spec(command: Command, title: &'static str) -> CommandSpec {
@@ -212,6 +226,7 @@ const fn spec(command: Command, title: &'static str) -> CommandSpec {
         toggles: None,
         chooses: None,
         variants: &[],
+        availability: Availability::of(command),
     }
 }
 
@@ -456,9 +471,36 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(Command::CopyMlaCitation, "Copy MLA Citation")
         .symbol("quote.opening")
         .page(),
-    spec(Command::SaveForLater, "Save for Later")
-        .symbol("books.vertical")
+    spec(Command::SaveForLater, "Archive Tab")
+        .symbol("archivebox")
         .keys(&["⌃⌘S"])
+        .page(),
+    spec(Command::TogglePomodoro, "Start or Stop Pomodoro")
+        .symbol("timer"),
+    spec(Command::VideoEnhance, "Video Enhance")
+        .symbol("tv")
+        .page(),
+    spec(Command::SoundEq, "Sound EQ")
+        .symbol("slider.horizontal.3")
+        .page(),
+    spec(Command::StatsOverlay, "Stats Overlay")
+        .symbol("speedometer")
+        .page(),
+    spec(Command::ListenToPage, "Listen to Page")
+        .symbol("headphones")
+        .page(),
+    spec(Command::CopyTranscript, "Copy YouTube Transcript")
+        .symbol("text.quote")
+        .keys(&["⌥⇧T"])
+        .page(),
+    spec(Command::ForgetSiteWhenClosed, "Forget This Site When Closed")
+        .symbol("trash")
+        .page(),
+    spec(Command::AllowCopyPaste, "Allow Copy and Paste on This Site")
+        .symbol("doc.on.clipboard")
+        .page(),
+    spec(Command::KeepSiteInSpace, "Keep This Site in This Space")
+        .symbol("square.stack")
         .page(),
     spec(Command::FindInPage, "Find…")
         .bar("Find in Page")
@@ -474,8 +516,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         .symbol("eye.slash")
         .keys(&["⇧⌘H"])
         .page(),
-    spec(Command::ShowHiddenElements, "Hidden Elements on This Site…")
-        .bar("Show Hidden Elements on This Site")
+    spec(Command::ShowHiddenElements, "Bring Back Everything Hidden Here")
+        .bar("Bring Back Everything Hidden on This Site")
         .symbol("eye")
         .keys(&["⇧⌘U"])
         .page(),
@@ -490,6 +532,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         .page(),
     spec(Command::CaptureFullPage, "Capture Full Page")
         .symbol("camera.viewfinder")
+        .page(),
+    spec(Command::BoostThisSite, "Boost This Site…")
+        .bar("Boost This Site")
+        .symbol("paintbrush")
         .page(),
     spec(Command::SetAppearance, "Appearance").chooses("appearance", APPEARANCE),
     spec(Command::Reload, "Refresh")
@@ -854,9 +900,6 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("tabSwitcher:backward", &["⇧⌘⇥"]),
     ("std:quit:", &["⇧⌘Q"]),
     ("std:toggleFullScreen:", &["F11"]),
-    ("std:hide:", &[]),
-    ("std:hideOtherApplications:", &[]),
-    ("std:unhideAllApplications:", &[]),
     ("std:performMiniaturize:", &[]),
     ("std:miniaturizeAll:", &[]),
 ];
