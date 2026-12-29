@@ -6,8 +6,7 @@ protection, and websites as Mac apps. It was called Cubit until December 2026.
 
 ## Install
 
-1. Download the DMG from Releases and drag the app to Applications. The current one is older than this code and
-   still carries the name Cubit.
+1. Download the DMG from Releases and drag the app to Applications.
 2. The app is not notarized. The first time, macOS blocks it: open System Settings > Privacy & Security and press
    "Open Anyway".
 

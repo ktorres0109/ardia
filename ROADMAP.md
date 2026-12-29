@@ -13,7 +13,7 @@ small, no backups made by scripts, nothing personal goes in this repo.
 - [~] Right-click a pinned tab or Top App > Open in New Tab
 - [~] Command-click a Top App opens it in a new tab (replaces upstream's pop out)
 - [x] Public GitHub repo, renamed to Ardia, with no personal data (Docs Look stays in)
-- [~] DMG download for other people (Apple Silicon, not notarized)
+- [x] DMG download for other people (Apple Silicon, not notarized); 0.2.0 is the first one named Ardia
 
 ## Check in the installed app
 - [ ] Sign-ins and ad blocking after the Chromium 159 merge
